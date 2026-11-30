@@ -227,6 +227,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
 
       editor.innerHTML = content;
+      normalizeListMarkup(editor);
       normalizeImportedFormatting(editor);
       editor.setAttribute('contenteditable', 'true');
       saveStatus.textContent = '';
@@ -326,6 +327,79 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
   }
 
+  function mergeAdjacentLists(root) {
+    Array.from(root.querySelectorAll('ul, ol')).forEach(list => {
+      if (!list.parentNode) return;
+      let sibling = list.nextSibling;
+
+      while (sibling) {
+        const emptyParagraphs = [];
+        while (sibling && (
+          (sibling.nodeType === Node.TEXT_NODE && !sibling.textContent.trim()) ||
+          (sibling.nodeType === Node.ELEMENT_NODE && sibling.tagName === 'P' &&
+            !sibling.textContent.trim() && !sibling.querySelector('br, img'))
+        )) {
+          if (sibling.nodeType === Node.ELEMENT_NODE) emptyParagraphs.push(sibling);
+          sibling = sibling.nextSibling;
+        }
+
+        if (!sibling || sibling.nodeType !== Node.ELEMENT_NODE || sibling.tagName !== list.tagName) break;
+
+        emptyParagraphs.forEach(paragraph => paragraph.remove());
+        while (sibling.firstChild) list.appendChild(sibling.firstChild);
+        const nextSibling = sibling.nextSibling;
+        sibling.remove();
+        sibling = nextSibling;
+      }
+    });
+  }
+
+  function removeEmptyParagraphsAroundLists(root) {
+    const isEmptyParagraph = node => node.nodeType === Node.ELEMENT_NODE &&
+      node.tagName === 'P' && !node.textContent.trim() && !node.querySelector('br, img');
+
+    Array.from(root.querySelectorAll('ul, ol')).forEach(list => {
+      ['previousSibling', 'nextSibling'].forEach(direction => {
+        let sibling = list[direction];
+        while (sibling) {
+          if (sibling.nodeType === Node.TEXT_NODE && !sibling.textContent.trim()) {
+            sibling = sibling[direction];
+            continue;
+          }
+          if (!isEmptyParagraph(sibling)) break;
+          const emptyParagraph = sibling;
+          sibling = sibling[direction];
+          emptyParagraph.remove();
+        }
+      });
+    });
+  }
+
+  function normalizeListMarkup(root) {
+    Array.from(root.querySelectorAll('p > ul, p > ol')).forEach(list => {
+      const paragraph = list.parentElement;
+      const parent = paragraph.parentNode;
+      if (!parent) return;
+
+      const afterParagraph = paragraph.cloneNode(false);
+      const siblings = Array.from(paragraph.childNodes);
+      const listIndex = siblings.indexOf(list);
+      siblings.slice(listIndex + 1).forEach(node => afterParagraph.appendChild(node));
+      list.remove();
+
+      const insertionPoint = paragraph.nextSibling;
+      const hasParagraphContent = paragraph.textContent.trim() || paragraph.querySelector('br, img');
+      if (!hasParagraphContent) paragraph.remove();
+
+      parent.insertBefore(list, insertionPoint);
+      const hasFollowingContent = afterParagraph.textContent.trim() || afterParagraph.querySelector('br, img');
+      if (hasFollowingContent) parent.insertBefore(afterParagraph, insertionPoint);
+    });
+
+    removeEmptyParagraphsAroundLists(root);
+    mergeAdjacentLists(root);
+  }
+
   editor.addEventListener('input', () => {
     updateWordCount();
     clearTimeout(saveTimeout);
@@ -338,6 +412,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     btn.addEventListener('click', () => {
       editor.focus();
       document.execCommand(btn.dataset.command, false, null);
+      if (btn.dataset.command === 'insertUnorderedList') normalizeListMarkup(editor);
       saveCurrentFile();
     });
   });
