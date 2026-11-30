@@ -32,13 +32,14 @@
         <div class="sidebar-header">
             <h2 class="app-title">Atelier</h2>
             <div class="sidebar-header-actions">
-                <button type="button" id="btn-open-folder" class="folder-btn" title="Koppel lokale map">＋ Map</button>
+                <button type="button" id="btn-open-folder" class="folder-btn" title="Koppel lokale map">Open
+                    map</button>
                 <button type="button" id="btn-collapse-left" class="collapse-btn" title="Minimaliseer menu">◀</button>
             </div>
         </div>
 
         <button type="button" id="btn-expand-left" class="expand-btn-floating" title="Open mappen"
-            aria-label="Open mappen">＋</button>
+            aria-label="Open mappen">▶</button>
 
         <div class="folder-container" id="file-tree">
             <div class="empty-folder-state">
@@ -54,8 +55,7 @@
     <!-- Midden Schrijfcanvas -->
     <main class="canvas-workspace">
         <nav class="mobile-toolbar" aria-label="Mobiele bediening">
-            <button type="button" id="btn-mobile-files" aria-controls="left-sidebar"
-                aria-expanded="false">Mappen</button>
+            <button type="button" id="btn-mobile-files" aria-controls="left-sidebar" aria-expanded="false">Map</button>
             <button type="button" id="btn-mobile-format" aria-controls="right-sidebar"
                 aria-expanded="false">Opmaak</button>
         </nav>
@@ -73,11 +73,11 @@
     <aside class="control-sidebar" id="right-sidebar" aria-label="Opmaak en instellingen">
         <div class="control-sidebar-header">
             <button type="button" id="btn-collapse-right" class="collapse-btn" title="Minimaliseer menu">▶</button>
-            <h3 class="sidebar-subtitle">Instellingen & Opmaak</h3>
+            <h3 class="sidebar-subtitle">Opmaak</h3>
         </div>
 
         <button type="button" id="btn-expand-right" class="expand-btn-floating" title="Open instellingen"
-            aria-label="Open instellingen">＋</button>
+            aria-label="Open instellingen">◀</button>
 
         <div class="control-section">
             <span class="section-label">Tekst</span>
