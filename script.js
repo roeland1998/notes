@@ -227,9 +227,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
 
       editor.innerHTML = content;
+      normalizeImportedFormatting(editor);
       editor.setAttribute('contenteditable', 'true');
       saveStatus.textContent = '';
       updateWordCount();
+      updateFontSizeDisplay();
     } catch (err) {
       console.error('Fout bij openen van bestand:', err);
       saveStatus.textContent = err.message;
@@ -343,22 +345,89 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.querySelectorAll('[data-block]').forEach(btn => {
     btn.addEventListener('mousedown', (event) => event.preventDefault());
     btn.addEventListener('click', () => {
-      editor.focus();
-      document.execCommand('formatBlock', false, btn.dataset.block);
+      applyBlockFormat(btn.dataset.block);
       saveCurrentFile();
     });
   });
 
-  function getSelectedRange() {
+  function getEditorRange() {
     const selection = window.getSelection();
-    if (!selection.rangeCount || selection.isCollapsed) return null;
+    if (!selection.rangeCount) return null;
     const range = selection.getRangeAt(0);
     return editor.contains(range.commonAncestorContainer) ? range : null;
+  }
+
+  function getSelectedRange() {
+    const range = getEditorRange();
+    return range && !range.collapsed ? range : null;
   }
 
   function getClosestBlock(node) {
     const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
     return element.closest('p, h1, h2, h3, li, div') || editor;
+  }
+
+  function getTextOffset(root, container, offset) {
+    const range = document.createRange();
+    range.selectNodeContents(root);
+    range.setEnd(container, offset);
+    return range.toString().length;
+  }
+
+  function getTextPoint(root, offset) {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    let remaining = offset;
+    let textNode;
+    while ((textNode = walker.nextNode())) {
+      if (remaining <= textNode.length) return [textNode, remaining];
+      remaining -= textNode.length;
+    }
+    return [root, root.childNodes.length];
+  }
+
+  function applyBlockFormat(tagName) {
+    const range = getEditorRange();
+    if (!range) return;
+
+    const startBlock = getClosestBlock(range.startContainer);
+    const endBlock = getClosestBlock(range.endContainer);
+    const tag = tagName.toLowerCase();
+    const supportedBlocks = ['p', 'div', 'h1', 'h2', 'h3'];
+
+    if (startBlock === endBlock && startBlock !== editor &&
+      supportedBlocks.includes(startBlock.tagName.toLowerCase())) {
+      if (startBlock.tagName.toLowerCase() === tag) return;
+
+      const startOffset = getTextOffset(startBlock, range.startContainer, range.startOffset);
+      const endOffset = getTextOffset(startBlock, range.endContainer, range.endOffset);
+      const replacement = document.createElement(tag);
+
+      Array.from(startBlock.attributes).forEach(attribute => {
+        replacement.setAttribute(attribute.name, attribute.value);
+      });
+      replacement.style.removeProperty('font-size');
+      while (startBlock.firstChild) replacement.appendChild(startBlock.firstChild);
+      if (/^h[1-3]$/.test(startBlock.tagName.toLowerCase()) && /^h[1-3]$/.test(tag)) {
+        replacement.querySelectorAll('[style]').forEach(element => {
+          element.style.removeProperty('font-size');
+          if (!element.style.cssText) element.removeAttribute('style');
+        });
+      }
+      startBlock.replaceWith(replacement);
+
+      const [startNode, startPosition] = getTextPoint(replacement, startOffset);
+      const [endNode, endPosition] = getTextPoint(replacement, endOffset);
+      const restoredRange = document.createRange();
+      restoredRange.setStart(startNode, startPosition);
+      restoredRange.setEnd(endNode, endPosition);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(restoredRange);
+      return;
+    }
+
+    editor.focus();
+    document.execCommand('formatBlock', false, tagName);
   }
 
   function wrapSelectedText(className) {
@@ -376,7 +445,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     const span = document.createElement('span');
     span.className = className;
-    span.appendChild(range.extractContents());
+    const extracted = range.extractContents();
+    removeThemeColorClasses(extracted);
+    span.appendChild(extracted);
     range.insertNode(span);
     selection.removeAllRanges();
     saveCurrentFile();
@@ -404,12 +475,60 @@ document.addEventListener('DOMContentLoaded', async () => {
     } else {
       const span = document.createElement('span');
       span.className = 'text-highlight';
-      span.appendChild(range.extractContents());
+      const extracted = range.extractContents();
+      removeThemeColorClasses(extracted);
+      span.appendChild(extracted);
       range.insertNode(span);
     }
     window.getSelection().removeAllRanges();
     saveCurrentFile();
   });
+
+  function normalizeImportedFormatting(root) {
+    const accent = accentPicker.value.toUpperCase();
+    const background = bgPicker.value.toUpperCase();
+    const text = textPicker.value.toUpperCase();
+    root.querySelectorAll('span[style]').forEach(span => {
+      const inlineBackground = normalizeCssColor(span.style.backgroundColor);
+      const inlineColor = normalizeCssColor(span.style.color);
+
+      if (inlineBackground === accent && inlineColor === background) {
+        span.classList.add('text-highlight');
+        span.style.removeProperty('background-color');
+        span.style.removeProperty('color');
+      } else if (inlineColor === accent && !inlineBackground) {
+        span.classList.add('text-accent');
+        span.style.removeProperty('color');
+      } else if (inlineColor === text && !inlineBackground) {
+        span.classList.add('text-theme-color');
+        span.style.removeProperty('color');
+      }
+
+      if (!span.style.cssText) span.removeAttribute('style');
+    });
+
+    root.querySelectorAll('.text-highlight, .text-accent').forEach(span => {
+      removeThemeColorClasses(span);
+    });
+  }
+
+  function removeThemeColorClasses(root) {
+    root.querySelectorAll('.text-theme-color, .text-accent, .text-highlight').forEach(span => {
+      span.classList.remove('text-theme-color', 'text-accent', 'text-highlight');
+      if (!span.className) span.removeAttribute('class');
+    });
+  }
+
+  function normalizeCssColor(value) {
+    const hex = value.match(/^#([0-9a-f]{6})$/i);
+    if (hex) return `#${hex[1].toUpperCase()}`;
+    const rgb = value.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    return rgb
+      ? `#${[rgb[1], rgb[2], rgb[3]].map(part =>
+        Number(part).toString(16).padStart(2, '0')
+      ).join('').toUpperCase()}`
+      : null;
+  }
 
   const colorButton = document.getElementById('btn-color');
   colorButton.addEventListener('mousedown', (event) => event.preventDefault());
@@ -473,18 +592,115 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function updateFontSize(sizePx, save = true) {
-    if (sizePx < 12) sizePx = 12;
-    if (sizePx > 28) sizePx = 28;
+    sizePx = Math.max(8, Math.min(72, Math.round(sizePx)));
+    const changedSelection = applyFontSizeToSelection(sizePx);
 
-    currentFontSize = sizePx;
-    document.documentElement.style.setProperty('--font-size-base', sizePx + 'px');
-    fontSizeDisplay.textContent = sizePx + 'px';
+    if (!changedSelection) {
+      currentFontSize = sizePx;
+      document.documentElement.style.setProperty('--font-size-base', sizePx + 'px');
+    }
+    updateFontSizeDisplay();
 
     if (save) {
-      localStorage.setItem('atelier_fontsize', sizePx);
+      if (!changedSelection) localStorage.setItem('atelier_fontsize', sizePx);
       scheduleSaveCurrentFile();
     }
   }
+
+  function applyFontSizeToSelection(sizePx) {
+    const range = getEditorRange();
+    if (!range) return false;
+
+    if (range.collapsed) {
+      const block = getClosestBlock(range.startContainer);
+      if (block === editor) return false;
+
+      const caretOffset = getTextOffset(block, range.startContainer, range.startOffset);
+      const blockRange = document.createRange();
+      blockRange.selectNodeContents(block);
+      if (blockRange.collapsed) {
+        block.style.fontSize = `${sizePx}px`;
+        return true;
+      }
+
+      const span = document.createElement('span');
+      span.style.fontSize = `${sizePx}px`;
+      span.appendChild(blockRange.extractContents());
+      blockRange.insertNode(span);
+      const [caretNode, caretPosition] = getTextPoint(span, caretOffset);
+      const restoredRange = document.createRange();
+      restoredRange.setStart(caretNode, caretPosition);
+      restoredRange.collapse(true);
+      const selection = window.getSelection();
+      selection.removeAllRanges();
+      selection.addRange(restoredRange);
+      return true;
+    }
+
+    const selector = 'p, h1, h2, h3, li, div';
+    let blocks = Array.from(editor.querySelectorAll(selector)).filter(block =>
+      !block.querySelector(selector) && range.intersectsNode(block)
+    );
+    if (!blocks.length) {
+      const block = getClosestBlock(range.startContainer);
+      if (block !== editor && block === getClosestBlock(range.endContainer)) {
+        blocks = [block];
+      }
+    }
+
+    const segments = blocks.map(block => {
+      const segment = document.createRange();
+      if (block.contains(range.startContainer)) {
+        segment.setStart(range.startContainer, range.startOffset);
+      } else {
+        segment.setStart(block, 0);
+      }
+      if (block.contains(range.endContainer)) {
+        segment.setEnd(range.endContainer, range.endOffset);
+      } else {
+        segment.setEnd(block, block.childNodes.length);
+      }
+      return segment;
+    }).filter(segment => !segment.collapsed);
+
+    if (!segments.length) return false;
+
+    const wrappers = [];
+    segments.slice().reverse().forEach(segment => {
+      const span = document.createElement('span');
+      span.style.fontSize = `${sizePx}px`;
+      span.appendChild(segment.extractContents());
+      segment.insertNode(span);
+      wrappers.unshift(span);
+    });
+
+    const restoredRange = document.createRange();
+    restoredRange.setStart(wrappers[0], 0);
+    restoredRange.setEnd(wrappers[wrappers.length - 1],
+      wrappers[wrappers.length - 1].childNodes.length);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(restoredRange);
+    return true;
+  }
+
+  function getCurrentFontSize() {
+    const range = getEditorRange();
+    if (!range) return currentFontSize;
+    const node = range.startContainer.nodeType === Node.TEXT_NODE
+      ? range.startContainer.parentElement
+      : range.startContainer;
+    const size = parseFloat(getComputedStyle(node).fontSize);
+    return Number.isFinite(size) ? Math.round(size) : currentFontSize;
+  }
+
+  function updateFontSizeDisplay() {
+    fontSizeDisplay.textContent = `${getCurrentFontSize()}px`;
+  }
+
+  document.addEventListener('selectionchange', updateFontSizeDisplay);
+  fontSizeDec.addEventListener('mousedown', event => event.preventDefault());
+  fontSizeInc.addEventListener('mousedown', event => event.preventDefault());
 
   bgPicker.addEventListener('input', (e) => {
     updateBgColor(e.target.value.toUpperCase());
@@ -532,8 +748,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     accentHex.value = normalizeHex(e.target.value) || accentPicker.value.toUpperCase();
   });
 
-  fontSizeDec.addEventListener('click', () => updateFontSize(currentFontSize - 1, true));
-  fontSizeInc.addEventListener('click', () => updateFontSize(currentFontSize + 1, true));
+  fontSizeDec.addEventListener('click', () => updateFontSize(getCurrentFontSize() - 1, true));
+  fontSizeInc.addEventListener('click', () => updateFontSize(getCurrentFontSize() + 1, true));
 
   function getCustomThemes() {
     try {

@@ -490,6 +490,11 @@ body {
     user-select: none;
 }
 
+.font-size-hint {
+    font-size: 10px;
+    opacity: 0.55;
+}
+
 .color-input-wrapper {
     display: flex;
     align-items: center;
@@ -728,6 +733,10 @@ button.primary-btn:hover {
 
 .text-accent {
     color: var(--accent-color) !important;
+}
+
+.text-theme-color {
+    color: var(--text-color) !important;
 }
 
 .mobile-toolbar button {
