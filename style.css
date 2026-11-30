@@ -330,9 +330,9 @@ body {
     border-radius: 12px;
     margin: 1.4em 0;
     /* De achtergrond van de tip-box wordt de gekozen accentkleur: */
-    background-color: var(--accent-color) !important;
+    background-color: var(--accent-color);
     /* De tekstkleur in de tip-box wordt exact de achtergrondkleur van het document voor perfect contrast: */
-    color: var(--bg-color) !important;
+    color: var(--bg-color);
     border: 1px solid color-mix(in srgb, var(--text-color) 15%, transparent);
     gap: 12px;
     width: fit-content;

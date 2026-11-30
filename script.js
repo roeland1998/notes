@@ -1,6 +1,6 @@
 document.addEventListener('DOMContentLoaded', async () => {
   // --- GOOGLE DRIVE VIA APPS SCRIPT CONFIGURATIE ---
-  const DRIVE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbyem9faaBYz6j0jv_SrPg7OFH0jskvPhGElBTU7WhDQO2_Y5mSIMDDTqnyihUbP3eXqjw/exec';
+  const DRIVE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwzLCDNeOkPTEqMJtWHADG87WmpyB8p-iSYl2hshemOgyKYqU8K6oWeyAM83Ltmvzv71Q/exec';
   const DRIVE_API_TOKEN = 'API_Roeland_2026';
 
   let isDriveConnected = false;
@@ -45,13 +45,21 @@ document.addEventListener('DOMContentLoaded', async () => {
   async function driveRequest(params) {
     const url = new URL(DRIVE_SCRIPT_URL);
     url.searchParams.set('token', DRIVE_API_TOKEN);
-    Object.entries(params).forEach(([k, v]) => {
-      if (v !== undefined && v !== null) {
-        url.searchParams.set(k, String(v));
-      }
-    });
+    const isSave = params.action === 'save';
+    const options = {};
+    if (isSave) {
+      options.method = 'POST';
+      options.headers = { 'Content-Type': 'text/plain;charset=utf-8' };
+      options.body = JSON.stringify(params);
+    } else {
+      Object.entries(params).forEach(([k, v]) => {
+        if (v !== undefined && v !== null) {
+          url.searchParams.set(k, String(v));
+        }
+      });
+    }
 
-    const res = await fetch(url.toString());
+    const res = await fetch(url.toString(), options);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     if (!data.ok) throw new Error(data.error || 'Drive fout');
@@ -155,7 +163,26 @@ document.addEventListener('DOMContentLoaded', async () => {
       let emoji = isDoc ? '📘' : '📄';
       let content = rawText;
 
-      if (isDoc) {
+      if (isDoc && data.format === 'html') {
+        const parsedContent = document.createElement('div');
+        parsedContent.innerHTML = rawText;
+        const firstBlock = parsedContent.firstElementChild;
+        const leadingEmoji = firstBlock?.tagName === 'P'
+          ? extractLeadingEmojiLine(firstBlock.textContent)
+          : null;
+        if (leadingEmoji) {
+          emoji = leadingEmoji;
+          firstBlock.remove();
+        }
+        content = parsedContent.innerHTML;
+        if (data.theme) {
+          if (data.theme.bg) updateBgColor(data.theme.bg);
+          if (data.theme.text) updateTextColor(data.theme.text);
+          if (data.theme.accent) updateAccentColor(data.theme.accent);
+          if (data.theme.font) setEditorFont(data.theme.font);
+          if (data.theme.fontSize) updateFontSize(Number(data.theme.fontSize), false);
+        }
+      } else if (isDoc) {
         const lines = rawText.split(/\r?\n/);
         const leadingEmoji = extractLeadingEmojiLine(lines[0]);
         if (leadingEmoji) {
@@ -251,7 +278,17 @@ document.addEventListener('DOMContentLoaded', async () => {
       const currentTitle = titleInput.value.trim();
 
       const fileContent = currentFile.isDoc
-        ? `${currentEmoji}\n` + editor.innerText
+        ? {
+          emoji: currentEmoji,
+          theme: {
+            bg: bgPicker.value.toUpperCase(),
+            text: textPicker.value.toUpperCase(),
+            accent: accentPicker.value.toUpperCase(),
+            font: getComputedStyle(document.documentElement).getPropertyValue('--editor-font').trim(),
+            fontSize: currentFontSize
+          },
+          nodes: Array.from(editor.childNodes, serializeNode).filter(Boolean)
+        }
         : `<!--EMOJI:${currentEmoji}-->\n` + editor.innerHTML;
 
       await driveRequest({
@@ -267,6 +304,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     } catch (err) {
       console.error('Fout bij opslaan naar Drive:', err);
     }
+  }
+
+  function serializeNode(node) {
+    if (node.nodeType === Node.TEXT_NODE) {
+      return node.textContent ? { type: 'text', text: node.textContent } : null;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return null;
+
+    const element = node;
+    const attributes = {};
+    for (const name of ['class', 'style', 'href', 'src', 'alt', 'data-href', 'width', 'height']) {
+      const value = element.getAttribute(name);
+      if (value) attributes[name] = value;
+    }
+    return {
+      type: 'element',
+      tag: element.tagName.toLowerCase(),
+      attributes,
+      children: Array.from(element.childNodes, serializeNode).filter(Boolean)
+    };
   }
 
   editor.addEventListener('input', () => {
@@ -510,16 +567,29 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     if (save) {
       localStorage.setItem('atelier_fontsize', sizePx);
+      scheduleSaveCurrentFile();
     }
   }
 
-  bgPicker.addEventListener('input', (e) => updateBgColor(e.target.value.toUpperCase()));
-  textPicker.addEventListener('input', (e) => updateTextColor(e.target.value.toUpperCase()));
-  accentPicker.addEventListener('input', (e) => updateAccentColor(e.target.value.toUpperCase()));
+  bgPicker.addEventListener('input', (e) => {
+    updateBgColor(e.target.value.toUpperCase());
+    scheduleSaveCurrentFile();
+  });
+  textPicker.addEventListener('input', (e) => {
+    updateTextColor(e.target.value.toUpperCase());
+    scheduleSaveCurrentFile();
+  });
+  accentPicker.addEventListener('input', (e) => {
+    updateAccentColor(e.target.value.toUpperCase());
+    scheduleSaveCurrentFile();
+  });
 
   bgHex.addEventListener('input', (e) => {
     const hex = normalizeHex(e.target.value);
-    if (hex) updateBgColor(hex, false);
+    if (hex) {
+      updateBgColor(hex, false);
+      scheduleSaveCurrentFile();
+    }
   });
   bgHex.addEventListener('blur', (e) => {
     bgHex.value = normalizeHex(e.target.value) || bgPicker.value.toUpperCase();
@@ -527,7 +597,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   textHex.addEventListener('input', (e) => {
     const hex = normalizeHex(e.target.value);
-    if (hex) updateTextColor(hex, false);
+    if (hex) {
+      updateTextColor(hex, false);
+      scheduleSaveCurrentFile();
+    }
   });
   textHex.addEventListener('blur', (e) => {
     textHex.value = normalizeHex(e.target.value) || textPicker.value.toUpperCase();
@@ -535,7 +608,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   accentHex.addEventListener('input', (e) => {
     const hex = normalizeHex(e.target.value);
-    if (hex) updateAccentColor(hex, false);
+    if (hex) {
+      updateAccentColor(hex, false);
+      scheduleSaveCurrentFile();
+    }
   });
   accentHex.addEventListener('blur', (e) => {
     accentHex.value = normalizeHex(e.target.value) || accentPicker.value.toUpperCase();
@@ -577,6 +653,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         updateBgColor(theme.bg);
         updateTextColor(theme.text);
         if (theme.accent) updateAccentColor(theme.accent);
+        scheduleSaveCurrentFile();
       });
 
       const delBtn = document.createElement('span');
@@ -654,13 +731,29 @@ document.addEventListener('DOMContentLoaded', async () => {
       option.classList.add('selected');
 
       fontTriggerText.textContent = option.textContent;
-      document.documentElement.style.setProperty('--editor-font', fontValue);
+      setEditorFont(fontValue);
       localStorage.setItem('atelier_font', fontValue);
 
       fontBeforeOpen = fontValue;
       fontDropdown.classList.remove('open');
+      scheduleSaveCurrentFile();
     });
   });
+
+  function setEditorFont(fontValue) {
+    document.documentElement.style.setProperty('--editor-font', fontValue);
+    fontOptions.forEach(opt => {
+      const selected = opt.getAttribute('data-value') === fontValue;
+      opt.classList.toggle('selected', selected);
+      if (selected) fontTriggerText.textContent = opt.textContent;
+    });
+    fontBeforeOpen = fontValue;
+  }
+
+  function scheduleSaveCurrentFile() {
+    clearTimeout(saveTimeout);
+    saveTimeout = setTimeout(saveCurrentFile, 600);
+  }
 
   function loadSavedPreferences() {
     if (localStorage.getItem('atelier_bg')) updateBgColor(localStorage.getItem('atelier_bg'));
