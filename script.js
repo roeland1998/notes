@@ -303,7 +303,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     } catch (err) {
       console.error('Fout bij opslaan naar Drive:', err);
-      saveStatus.textContent = 'Opslaan mislukt. Controleer de Apps Script-koppeling.';
+      const message = err instanceof Error ? err.message : String(err);
+      saveStatus.textContent = `Opslaan mislukt: ${message}`;
     }
   }
 
