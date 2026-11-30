@@ -576,6 +576,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         span.classList.add('text-highlight');
         span.style.removeProperty('background-color');
         span.style.removeProperty('color');
+      } else if (inlineBackground) {
+        span.style.removeProperty('background-color');
       } else if (inlineColor === accent && !inlineBackground) {
         span.classList.add('text-accent');
         span.style.removeProperty('color');
