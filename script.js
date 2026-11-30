@@ -410,12 +410,16 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.querySelectorAll('[data-command]').forEach(btn => {
     btn.addEventListener('mousedown', (event) => event.preventDefault());
     btn.addEventListener('click', () => {
-      editor.focus();
-      document.execCommand(btn.dataset.command, false, null);
-      if (btn.dataset.command === 'insertUnorderedList') normalizeListMarkup(editor);
-      saveCurrentFile();
+      runEditorCommand(btn.dataset.command);
     });
   });
+
+  function runEditorCommand(command) {
+    editor.focus();
+    document.execCommand(command, false, null);
+    if (command === 'insertUnorderedList') normalizeListMarkup(editor);
+    saveCurrentFile();
+  }
 
   document.querySelectorAll('[data-block]').forEach(btn => {
     btn.addEventListener('mousedown', (event) => event.preventDefault());
@@ -531,7 +535,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('btn-highlight').addEventListener('mousedown', (event) => {
     event.preventDefault();
   });
-  document.getElementById('btn-highlight').addEventListener('click', () => {
+  function toggleHighlight() {
     const range = getSelectedRange();
     if (!range) {
       alert('Selecteer eerst een woord of stukje tekst.');
@@ -557,7 +561,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     window.getSelection().removeAllRanges();
     saveCurrentFile();
-  });
+  }
+  document.getElementById('btn-highlight').addEventListener('click', toggleHighlight);
 
   function normalizeImportedFormatting(root) {
     const accent = accentPicker.value.toUpperCase();
@@ -619,7 +624,45 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  let listShortcutPending = false;
   editor.addEventListener('keydown', (e) => {
+    const isOptionEight = e.altKey && !e.metaKey && !e.ctrlKey &&
+      (e.code === 'Digit8' || e.key === '•');
+    if (isOptionEight) {
+      e.preventDefault();
+      listShortcutPending = true;
+      insertTextAtSelection('•');
+      return;
+    }
+
+    if (listShortcutPending) {
+      listShortcutPending = false;
+      if (e.key === ' ' && startListFromBulletShortcut()) {
+        e.preventDefault();
+        return;
+      }
+    }
+
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey) {
+      const shortcut = e.key.toLowerCase();
+      if (shortcut === '1' || shortcut === '2') {
+        e.preventDefault();
+        applyBlockFormat(shortcut === '1' ? 'H1' : 'H2');
+        saveCurrentFile();
+        return;
+      }
+      if (shortcut === 'm') {
+        e.preventDefault();
+        toggleHighlight();
+        return;
+      }
+      if (shortcut === 'k') {
+        e.preventDefault();
+        wrapSelectedText('text-accent');
+        return;
+      }
+    }
+
     if (e.key === 'Tab') {
       e.preventDefault();
       editor.focus();
@@ -631,6 +674,49 @@ document.addEventListener('DOMContentLoaded', async () => {
       saveCurrentFile();
     }
   });
+
+  function insertTextAtSelection(text) {
+    const range = getEditorRange();
+    if (!range) return;
+
+    range.deleteContents();
+    const textNode = document.createTextNode(text);
+    range.insertNode(textNode);
+    range.setStartAfter(textNode);
+    range.collapse(true);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  function startListFromBulletShortcut() {
+    const range = getEditorRange();
+    if (!range || !range.collapsed) return false;
+
+    const block = getClosestBlock(range.startContainer);
+    if (block === editor || !['P', 'DIV'].includes(block.tagName)) return false;
+
+    const beforeCaret = document.createRange();
+    beforeCaret.selectNodeContents(block);
+    beforeCaret.setEnd(range.startContainer, range.startOffset);
+    if (beforeCaret.toString() !== '•' || block.textContent !== '•') return false;
+
+    block.replaceChildren();
+    const list = document.createElement('ul');
+    const item = document.createElement('li');
+    list.appendChild(item);
+    block.replaceWith(list);
+
+    const caret = document.createRange();
+    caret.selectNodeContents(item);
+    caret.collapse(true);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(caret);
+    normalizeListMarkup(editor);
+    saveCurrentFile();
+    return true;
+  }
 
   // --- 5. VORMGEVING, KLEUREN & CUSTOM SFEREN ---
   function normalizeHex(value) {
