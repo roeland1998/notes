@@ -8,8 +8,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   let saveTimeout = null;
 
   const editor = document.getElementById('editor');
-  const titleInput = document.getElementById('doc-title');
-  const emojiBtn = document.getElementById('doc-emoji');
   const wordCountDisplay = document.getElementById('word-count');
   const saveStatus = document.getElementById('save-status');
   const fileTree = document.getElementById('file-tree');
@@ -36,10 +34,55 @@ document.addEventListener('DOMContentLoaded', async () => {
   const btnExpandLeft = document.getElementById('btn-expand-left');
   const btnCollapseRight = document.getElementById('btn-collapse-right');
   const btnExpandRight = document.getElementById('btn-expand-right');
+  const mobileBackdrop = document.getElementById('mobile-backdrop');
+  const btnMobileFiles = document.getElementById('btn-mobile-files');
+  const btnMobileFormat = document.getElementById('btn-mobile-format');
+  const mobileQuery = window.matchMedia('(max-width: 860px)');
 
-  btnCollapseLeft.addEventListener('click', () => leftSidebar.classList.add('collapsed'));
+  function closeMobileSidebars() {
+    leftSidebar.classList.remove('mobile-open');
+    rightSidebar.classList.remove('mobile-open');
+    document.body.classList.remove('mobile-menu-open');
+    mobileBackdrop.classList.remove('visible');
+    btnMobileFiles.setAttribute('aria-expanded', 'false');
+    btnMobileFormat.setAttribute('aria-expanded', 'false');
+  }
+
+  function toggleMobileSidebar(sidebar, button) {
+    const shouldOpen = !sidebar.classList.contains('mobile-open');
+    closeMobileSidebars();
+    if (shouldOpen) {
+      sidebar.classList.remove('collapsed');
+      sidebar.classList.add('mobile-open');
+      document.body.classList.add('mobile-menu-open');
+      mobileBackdrop.classList.add('visible');
+      button.setAttribute('aria-expanded', 'true');
+    }
+  }
+
+  btnMobileFiles.addEventListener('click', () => toggleMobileSidebar(leftSidebar, btnMobileFiles));
+  btnMobileFormat.addEventListener('click', () => toggleMobileSidebar(rightSidebar, btnMobileFormat));
+  mobileBackdrop.addEventListener('click', closeMobileSidebars);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeMobileSidebars();
+  });
+  mobileQuery.addEventListener('change', () => {
+    closeMobileSidebars();
+    if (mobileQuery.matches) {
+      leftSidebar.classList.remove('collapsed');
+      rightSidebar.classList.remove('collapsed');
+    }
+  });
+
+  btnCollapseLeft.addEventListener('click', () => {
+    if (mobileQuery.matches) closeMobileSidebars();
+    else leftSidebar.classList.add('collapsed');
+  });
   btnExpandLeft.addEventListener('click', () => leftSidebar.classList.remove('collapsed'));
-  btnCollapseRight.addEventListener('click', () => rightSidebar.classList.add('collapsed'));
+  btnCollapseRight.addEventListener('click', () => {
+    if (mobileQuery.matches) closeMobileSidebars();
+    else rightSidebar.classList.add('collapsed');
+  });
   btnExpandRight.addEventListener('click', () => rightSidebar.classList.remove('collapsed'));
 
   // --- 1. GOOGLE DRIVE KOPPELEN & BESTANDEN LADEN ---
@@ -116,7 +159,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const folderName = document.createElement('div');
         folderName.className = 'folder-name';
-        folderName.textContent = `📁 ${item.name}`;
+        folderName.textContent = item.name;
         folderDiv.appendChild(folderName);
 
         const subContainer = buildTree(item.children || []);
@@ -125,19 +168,15 @@ document.addEventListener('DOMContentLoaded', async () => {
       } else if (item.kind === 'file') {
         const fileDiv = document.createElement('div');
         fileDiv.className = 'tree-item';
-        fileDiv.textContent = `${item.isDoc ? '📘' : '📄'} ${item.name}`;
-        fileDiv.addEventListener('click', () => openFile(item, fileDiv));
+        fileDiv.textContent = item.name;
+        fileDiv.addEventListener('click', () => {
+          openFile(item, fileDiv);
+          if (mobileQuery.matches) closeMobileSidebars();
+        });
         container.appendChild(fileDiv);
       }
     }
     return container;
-  }
-
-  function escapeHtml(str) {
-    return str
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
   }
 
   function extractLeadingEmojiLine(line) {
@@ -165,22 +204,16 @@ document.addEventListener('DOMContentLoaded', async () => {
       currentFile = { id: fileItem.id, name: data.name || fileItem.name, isDoc };
 
       const rawText = data.content || '';
-      titleInput.value = (data.name || fileItem.name).replace(/\.[^/.]+$/, '');
 
-      let emoji = isDoc ? '📘' : '📄';
       let content = rawText;
 
       if (isDoc) {
         const parsedContent = document.createElement('div');
         parsedContent.innerHTML = rawText;
         const firstBlock = parsedContent.firstElementChild;
-        const leadingEmoji = firstBlock?.tagName === 'P'
-          ? extractLeadingEmojiLine(firstBlock.textContent)
-          : null;
-        if (leadingEmoji) {
-          emoji = leadingEmoji;
-          firstBlock.remove();
-        }
+        const leadingEmoji = firstBlock?.tagName === 'P' &&
+          extractLeadingEmojiLine(firstBlock.textContent);
+        if (leadingEmoji) firstBlock.remove();
         content = parsedContent.innerHTML;
         if (data.theme) {
           if (data.theme.bg) updateBgColor(data.theme.bg);
@@ -190,17 +223,11 @@ document.addEventListener('DOMContentLoaded', async () => {
           if (data.theme.fontSize) updateFontSize(Number(data.theme.fontSize), false);
         }
       } else {
-        const emojiMatch = rawText.match(/^<!--EMOJI:(.*?)-->\n/);
-        if (emojiMatch) {
-          emoji = emojiMatch[1];
-          content = rawText.replace(emojiMatch[0], '');
-        }
+        content = rawText.replace(/^<!--EMOJI:.*?-->\r?\n/, '');
       }
 
-      emojiBtn.textContent = emoji;
       editor.innerHTML = content;
       editor.setAttribute('contenteditable', 'true');
-      titleInput.removeAttribute('disabled');
       saveStatus.textContent = '';
       updateWordCount();
     } catch (err) {
@@ -209,34 +236,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       alert('Kon bestand niet openen uit Google Drive: ' + err.message);
     }
   }
-
-  // --- EMOJI MODAL LOGICA ---
-  const emojiModal = document.getElementById('emoji-modal');
-  const closeEmojiModalBtn = document.getElementById('close-emoji-modal');
-
-  emojiBtn.addEventListener('click', () => {
-    if (!currentFile) return;
-    emojiModal.classList.add('open');
-  });
-
-  closeEmojiModalBtn.addEventListener('click', () => {
-    emojiModal.classList.remove('open');
-  });
-
-  emojiModal.addEventListener('click', (e) => {
-    if (e.target === emojiModal) {
-      emojiModal.classList.remove('open');
-    }
-  });
-
-  document.querySelectorAll('.emoji-option').forEach(btn => {
-    btn.addEventListener('click', () => {
-      const selectedEmoji = btn.textContent;
-      emojiBtn.textContent = selectedEmoji;
-      emojiModal.classList.remove('open');
-      saveCurrentFile();
-    });
-  });
 
   // --- 2. NIEUW GOOGLE DOCUMENT MAKEN IN DRIVE ---
   btnNewFile.addEventListener('click', async () => {
@@ -251,7 +250,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const created = await driveRequest({
         action: 'create',
         name: docName,
-        content: '📝\n'
+        content: ''
       });
 
       const listData = await driveRequest({ action: 'list' });
@@ -273,12 +272,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   async function saveCurrentFile() {
     if (!currentFile || !isDriveConnected) return;
     try {
-      const currentEmoji = emojiBtn.textContent || (currentFile.isDoc ? '📘' : '📄');
-      const currentTitle = titleInput.value.trim();
+      const currentTitle = currentFile.name.replace(/\.[^/.]+$/, '');
 
       const fileContent = currentFile.isDoc
         ? {
-          emoji: currentEmoji,
           theme: {
             bg: bgPicker.value.toUpperCase(),
             text: textPicker.value.toUpperCase(),
@@ -288,7 +285,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           },
           nodes: Array.from(editor.childNodes, serializeNode).filter(Boolean)
         }
-        : `<!--EMOJI:${currentEmoji}-->\n` + editor.innerHTML;
+        : editor.innerHTML;
 
       await driveRequest({
         action: 'save',
@@ -333,40 +330,70 @@ document.addEventListener('DOMContentLoaded', async () => {
     saveTimeout = setTimeout(saveCurrentFile, 600);
   });
 
-  titleInput.addEventListener('input', async () => {
-    if (!currentFile) return;
-    clearTimeout(saveTimeout);
-    saveTimeout = setTimeout(saveCurrentFile, 600);
-  });
-
   // --- 4. TEKSTOPMAAK, LINKS & TOOLBARS ---
   document.querySelectorAll('[data-command]').forEach(btn => {
+    btn.addEventListener('mousedown', (event) => event.preventDefault());
     btn.addEventListener('click', () => {
       editor.focus();
       document.execCommand(btn.dataset.command, false, null);
+      saveCurrentFile();
     });
   });
 
   document.querySelectorAll('[data-block]').forEach(btn => {
+    btn.addEventListener('mousedown', (event) => event.preventDefault());
     btn.addEventListener('click', () => {
       editor.focus();
       document.execCommand('formatBlock', false, btn.dataset.block);
+      saveCurrentFile();
     });
   });
 
-  // --- MARKER FUNCTIONALITEIT (ULTRA-ROBUUST VOOR LIJSTEN) ---
-  document.getElementById('btn-highlight').addEventListener('click', () => {
-    editor.focus();
+  function getSelectedRange() {
     const selection = window.getSelection();
-    if (!selection.rangeCount || selection.isCollapsed) {
-      alert('Selecteer eerst een woord of zin in je tekst.');
+    if (!selection.rangeCount || selection.isCollapsed) return null;
+    const range = selection.getRangeAt(0);
+    return editor.contains(range.commonAncestorContainer) ? range : null;
+  }
+
+  function getClosestBlock(node) {
+    const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    return element.closest('p, h1, h2, h3, li, div') || editor;
+  }
+
+  function wrapSelectedText(className) {
+    const selection = window.getSelection();
+    const range = getSelectedRange();
+    if (!range) {
+      alert('Selecteer eerst een woord of stukje tekst.');
       return;
     }
 
-    const range = selection.getRangeAt(0);
-    const container = range.commonAncestorContainer;
+    if (getClosestBlock(range.startContainer) !== getClosestBlock(range.endContainer)) {
+      alert('Selecteer tekst binnen dezelfde alinea.');
+      return;
+    }
 
-    const highlightElement = container.nodeType === 3 ? container.parentElement.closest('.text-highlight') : container.closest('.text-highlight');
+    const span = document.createElement('span');
+    span.className = className;
+    span.appendChild(range.extractContents());
+    range.insertNode(span);
+    selection.removeAllRanges();
+    saveCurrentFile();
+  }
+
+  document.getElementById('btn-highlight').addEventListener('mousedown', (event) => {
+    event.preventDefault();
+  });
+  document.getElementById('btn-highlight').addEventListener('click', () => {
+    const range = getSelectedRange();
+    if (!range) {
+      alert('Selecteer eerst een woord of stukje tekst.');
+      return;
+    }
+    const node = range.commonAncestorContainer;
+    const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
+    const highlightElement = element.closest('.text-highlight');
 
     if (highlightElement) {
       const parent = highlightElement.parentNode;
@@ -375,80 +402,18 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       parent.removeChild(highlightElement);
     } else {
-      const selectedText = selection.toString().trim();
-      if (!selectedText) return;
-
-      const spanHtml = `<span class="text-highlight">${selectedText}</span>`;
-
-      range.deleteContents();
-      const tempDiv = document.createElement('div');
-      tempDiv.innerHTML = spanHtml;
-      const frag = document.createDocumentFragment();
-      let node;
-      while ((node = tempDiv.firstChild)) {
-        frag.appendChild(node);
-      }
-      range.insertNode(frag);
+      const span = document.createElement('span');
+      span.className = 'text-highlight';
+      span.appendChild(range.extractContents());
+      range.insertNode(span);
     }
-
-    selection.removeAllRanges();
+    window.getSelection().removeAllRanges();
     saveCurrentFile();
   });
 
-  document.getElementById('btn-link').addEventListener('click', () => {
-    editor.focus();
-    const selection = window.getSelection();
-    if (!selection.rangeCount) return;
-
-    const range = selection.getRangeAt(0);
-    const container = range.commonAncestorContainer;
-    const element = container.nodeType === 3 ? container.parentElement : container;
-    const callout = element ? element.closest('.notion-callout') : null;
-
-    if (callout && selection.isCollapsed) {
-      const currentUrl = callout.getAttribute('data-href') || 'https://';
-      const url = prompt('Link voor deze Tip Box (laat leeg om te verwijderen):', currentUrl);
-      if (url === null) return;
-
-      if (url.trim() === '' || url.trim() === 'https://') {
-        callout.removeAttribute('data-href');
-        callout.removeAttribute('title');
-      } else {
-        const finalUrl = url.startsWith('http://') || url.startsWith('https://') ? url.trim() : 'https://' + url.trim();
-        callout.setAttribute('data-href', finalUrl);
-        callout.setAttribute('title', `Open link: ${finalUrl}`);
-      }
-      saveCurrentFile();
-      return;
-    }
-
-    if (!selection.isCollapsed) {
-      const existingLink = element ? element.closest('a') : null;
-      const currentUrl = existingLink ? existingLink.getAttribute('href') : 'https://';
-      const url = prompt('Voer de URL in (laat leeg om link te verwijderen):', currentUrl);
-      if (url === null) return;
-
-      if (url.trim() === '' || url.trim() === 'https://') {
-        document.execCommand('unlink', false, null);
-      } else {
-        const finalUrl = url.startsWith('http://') || url.startsWith('https://') ? url.trim() : 'https://' + url.trim();
-        document.execCommand('createLink', false, finalUrl);
-
-        const sel = window.getSelection();
-        if (sel.rangeCount > 0) {
-          const node = sel.getRangeAt(0).commonAncestorContainer;
-          const anchor = node.nodeType === 3 ? node.parentElement.closest('a') : node.closest('a');
-          if (anchor) {
-            anchor.setAttribute('target', '_blank');
-            anchor.setAttribute('rel', 'noopener noreferrer');
-          }
-        }
-      }
-      saveCurrentFile();
-    } else {
-      alert('Selecteer eerst een stukje tekst om er een link van te maken, of klik in een Tip Box.');
-    }
-  });
+  const colorButton = document.getElementById('btn-color');
+  colorButton.addEventListener('mousedown', (event) => event.preventDefault());
+  colorButton.addEventListener('click', () => wrapSelectedText('text-accent'));
 
   editor.addEventListener('click', (e) => {
     if (e.altKey) return;
@@ -457,16 +422,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (anchor && anchor.href) {
       e.preventDefault();
       window.open(anchor.href, '_blank', 'noopener,noreferrer');
-      return;
-    }
-
-    const callout = e.target.closest('.notion-callout[data-href]');
-    if (callout) {
-      const url = callout.getAttribute('data-href');
-      if (url) {
-        e.preventDefault();
-        window.open(url, '_blank', 'noopener,noreferrer');
-      }
     }
   });
 
@@ -481,47 +436,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       saveCurrentFile();
     }
-  });
-
-  document.getElementById('btn-table').addEventListener('click', () => {
-    editor.focus();
-    const tableHTML = `
-      <table>
-        <thead><tr><th>Kolom 1</th><th>Kolom 2</th><th>Kolom 3</th></tr></thead>
-        <tbody><tr><td>Cel</td><td>Cel</td><td>Cel</td></tr><tr><td>Cel</td><td>Cel</td><td>Cel</td></tr></tbody>
-      </table>
-      <p><br></p>
-    `;
-    document.execCommand('insertHTML', false, tableHTML);
-    saveCurrentFile();
-  });
-
-  document.getElementById('btn-callout').addEventListener('click', () => {
-    editor.focus();
-
-    const calloutHTML = `
-      <div class="notion-callout">
-        <div class="notion-callout-content" contenteditable="true" data-placeholder="Schrijf hier je belangrijke punt of tip..."></div>
-      </div>
-      <p><br></p>
-    `;
-    document.execCommand('insertHTML', false, calloutHTML);
-    saveCurrentFile();
-  });
-
-  const imageInput = document.getElementById('image-input');
-  document.getElementById('btn-image').addEventListener('click', () => imageInput.click());
-  imageInput.addEventListener('change', (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      editor.focus();
-      document.execCommand('insertHTML', false, `<img src="${event.target.result}" alt="Afbeelding"><p><br></p>`);
-      saveCurrentFile();
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
   });
 
   // --- 5. VORMGEVING, KLEUREN & CUSTOM SFEREN ---

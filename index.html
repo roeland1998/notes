@@ -5,9 +5,10 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Atelier — Lokale Notities & Schrijfstudio</title>
-    
+
     <!-- Favicon & PWA Config -->
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🗒️</text></svg>">
+    <link rel="icon"
+        href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect x='18' y='12' width='64' height='76' rx='8' fill='%23874800'/%3E%3Cpath d='M32 36h36M32 50h36M32 64h26' stroke='%23FAF4EE' stroke-width='6' stroke-linecap='round'/%3E%3C/svg%3E">
     <link rel="manifest" href="manifest.json">
     <link rel="apple-touch-icon" href="icon.png">
     <meta name="theme-color" id="theme-color-meta" content="#FAF4EE">
@@ -24,6 +25,8 @@
 
 <body>
 
+    <div class="mobile-backdrop" id="mobile-backdrop" aria-hidden="true"></div>
+
     <!-- Linker Zijbalk: Mappen & Bestanden -->
     <aside class="file-sidebar" id="left-sidebar" aria-label="Mappen en bestanden">
         <div class="sidebar-header">
@@ -34,11 +37,12 @@
             </div>
         </div>
 
-        <button type="button" id="btn-expand-left" class="expand-btn-floating" title="Open mappen">▶</button>
+        <button type="button" id="btn-expand-left" class="expand-btn-floating" title="Open mappen"
+            aria-label="Open mappen">＋</button>
 
         <div class="folder-container" id="file-tree">
             <div class="empty-folder-state">
-                <p>Geen map gekoppeld.<br>Klik op <strong>＋ Map</strong> om je lokale notities-map te selecteren.</p>
+                <p>Geen map gekoppeld.</p>
             </div>
         </div>
 
@@ -49,12 +53,13 @@
 
     <!-- Midden Schrijfcanvas -->
     <main class="canvas-workspace">
+        <nav class="mobile-toolbar" aria-label="Mobiele bediening">
+            <button type="button" id="btn-mobile-files" aria-controls="left-sidebar"
+                aria-expanded="false">Mappen</button>
+            <button type="button" id="btn-mobile-format" aria-controls="right-sidebar"
+                aria-expanded="false">Opmaak</button>
+        </nav>
         <div class="canvas-container">
-            <div class="title-header-wrapper">
-                <button type="button" id="doc-emoji" title="Kies een icoon">📄</button>
-                <input type="text" id="doc-title" placeholder="Selecteer een notitie..." autocomplete="off" disabled>
-            </div>
-
             <div id="editor" contenteditable="false"
                 data-placeholder="Koppel links een map en kies of maak een notitie om te beginnen..."></div>
         </div>
@@ -71,7 +76,8 @@
             <h3 class="sidebar-subtitle">Instellingen & Opmaak</h3>
         </div>
 
-        <button type="button" id="btn-expand-right" class="expand-btn-floating" title="Open instellingen">◀</button>
+        <button type="button" id="btn-expand-right" class="expand-btn-floating" title="Open instellingen"
+            aria-label="Open instellingen">＋</button>
 
         <div class="control-section">
             <span class="section-label">Tekst</span>
@@ -99,7 +105,8 @@
                         <div class="custom-option" data-value="'DM Sans', sans-serif">DM Sans</div>
                         <div class="custom-option" data-value="'Space Grotesk', sans-serif">Space Grotesk</div>
                         <div class="custom-option" data-value="'Urbanist', sans-serif">Urbanist</div>
-                        <div class="custom-option" data-value="'Bricolage Grotesque', sans-serif">Bricolage Grotesque</div>
+                        <div class="custom-option" data-value="'Bricolage Grotesque', sans-serif">Bricolage Grotesque
+                        </div>
                         <div class="custom-option" data-value="'Fraunces', serif">Fraunces</div>
                         <div class="custom-option" data-value="'Google Sans', sans-serif">Google Sans</div>
                         <div class="custom-option" data-value="'Archivo Black', sans-serif">Archivo Black</div>
@@ -113,116 +120,58 @@
 
         <div class="control-divider"></div>
 
-<div class="control-section">
-    <span class="section-label">Tekst opmaak</span>
-    <div class="tool-grid">
-        <button type="button" data-command="bold" title="Vetgedrukt"><strong>B</strong></button>
-        <button type="button" data-command="italic" title="Cursief"><em>I</em></button>
-        <button type="button" data-block="H1" title="Kop 1">H1</button>
-        <button type="button" data-block="H2" title="Kop 2">H2</button>
-        <button type="button" id="btn-highlight" title="Markeer geselecteerde tekst">Marker</button>
-        <button type="button" data-command="insertUnorderedList" title="Opsomming"> • Lijst</button>
-        <button type="button" data-command="insertOrderedList" title="Genummerd"> 1. Lijst</button>
-        <button type="button" id="btn-link" title="Link toevoegen aan selectie of Tip Box">🔗</button>
-    </div>
-</div>
+        <div class="control-section">
+            <span class="section-label">Tekst opmaak</span>
+            <div class="tool-grid">
+                <button type="button" data-command="bold" title="Vetgedrukt"><strong>B</strong></button>
+                <button type="button" data-command="italic" title="Cursief"><em>I</em></button>
+                <button type="button" data-block="H1" title="Kop 1">H1</button>
+                <button type="button" data-block="H2" title="Kop 2">H2</button>
+                <button type="button" id="btn-highlight" title="Markeer geselecteerde tekst">Markeer</button>
+                <button type="button" data-command="insertUnorderedList" title="Opsomming">• Lijst</button>
+                <button type="button" id="btn-color" title="Geef geselecteerde tekst de accentkleur">Kleur</button>
+            </div>
+        </div>
 
         <div class="control-divider"></div>
 
-        <div class="control-section">
-            <span class="section-label">Invoegen</span>
-            <div class="action-row">
-                <button type="button" id="btn-table" class="secondary-btn">Tabel</button>
-                <button type="button" id="btn-callout" class="secondary-btn"
-                    title="Voeg een uitgelichte tip-box toe">Tip Box</button>
-                <button type="button" id="btn-image" class="secondary-btn">Foto</button>
-                <input type="file" id="image-input" accept="image/*" hidden>
+        <div class="control-group">
+            <span class="section-label">Vormgeving</span>
+            <label for="bg-hex">Achtergrond</label>
+            <div class="color-input-wrapper">
+                <input type="color" id="bg-picker" value="#FAF4EE">
+                <input type="text" id="bg-hex" class="hex-input" value="#FAF4EE" maxlength="7" spellcheck="false">
             </div>
         </div>
 
         <div class="control-group">
-                <span class="section-label">Vormgeving</span>
-                <label for="bg-hex">Achtergrond</label>
-                <div class="color-input-wrapper">
-                    <input type="color" id="bg-picker" value="#FAF4EE">
-                    <input type="text" id="bg-hex" class="hex-input" value="#FAF4EE" maxlength="7" spellcheck="false">
-                </div>
+            <label for="text-hex">Tekstkleur</label>
+            <div class="color-input-wrapper">
+                <input type="color" id="text-picker" value="#874800">
+                <input type="text" id="text-hex" class="hex-input" value="#874800" maxlength="7" spellcheck="false">
             </div>
-
-            <div class="control-group">
-                <label for="text-hex">Tekstkleur</label>
-                <div class="color-input-wrapper">
-                    <input type="color" id="text-picker" value="#874800">
-                    <input type="text" id="text-hex" class="hex-input" value="#874800" maxlength="7" spellcheck="false">
-                </div>
-            </div>
-
-            <div class="control-group">
-                <label for="accent-hex">Accentkleur (Tip Box)</label>
-                <div class="color-input-wrapper">
-                    <input type="color" id="accent-picker" value="#5F85FF">
-                    <input type="text" id="accent-hex" class="hex-input" value="#5F85FF" maxlength="7" spellcheck="false">
-                </div>
-            </div>
-
-            <!-- Eigen Opgeslagen Sferen Sectie -->
-            <div class="control-group" style="margin-top: 4px;">
-                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                    <label>Mijn Sferen</label>
-                    <button type="button" id="btn-save-theme" class="folder-btn" title="Huidige kleurencombinatie opslaan">＋ Bewaar</button>
-                </div>
-                <div id="custom-presets-container" style="display: flex; flex-direction: column; gap: 6px;">
-                    <!-- Wordt dynamisch gevuld met stijlvolle preview-knoppen -->
-                </div>
-            </div>
-    </aside>
-
-    <!-- Custom Emoji Picker Modal -->
-    <div id="emoji-modal" class="modal-overlay">
-        <div class="modal-content">
-            <h3>Kies een icoon</h3>
-            <div class="emoji-grid">
-                <button type="button" class="emoji-option">📄</button>
-                <button type="button" class="emoji-option">📝</button>
-                <button type="button" class="emoji-option">💡</button>
-                <button type="button" class="emoji-option">✨</button>
-                <button type="button" class="emoji-option">📌</button>
-                <button type="button" class="emoji-option">⭐</button>
-                <button type="button" class="emoji-option">🎯</button>
-                <button type="button" class="emoji-option">📚</button>
-                <button type="button" class="emoji-option">🖋️</button>
-                <button type="button" class="emoji-option">💼</button>
-                <button type="button" class="emoji-option">🧠</button>
-                <button type="button" class="emoji-option">⚡</button>
-                <button type="button" class="emoji-option">🎨</button>
-                <button type="button" class="emoji-option">💬</button>
-                <button type="button" class="emoji-option">📁</button>
-                <button type="button" class="emoji-option">☕</button>
-                
-                <button type="button" class="emoji-option">❤️</button>
-                <button type="button" class="emoji-option">🌟</button>
-                <button type="button" class="emoji-option">🛠️</button>
-                <button type="button" class="emoji-option">🎵</button>
-                <button type="button" class="emoji-option">🗂️</button>
-                <button type="button" class="emoji-option">📅</button>
-                <button type="button" class="emoji-option">🧩</button>
-                <button type="button" class="emoji-option">🕰️</button>
-                <button type="button" class="emoji-option">🌈</button>
-                <button type="button" class="emoji-option">🛋️</button>
-                <button type="button" class="emoji-option">🖼️</button>
-                <button type="button" class="emoji-option">🧵</button>
-                <button type="button" class="emoji-option">🧶</button>
-                <button type="button" class="emoji-option">🧪</button>
-                <button type="button" class="emoji-option">🧬</button>
-                <button type="button" class="emoji-option">🧹</button>
-                <button type="button" class="emoji-option">🧼</button>
-                <button type="button" class="emoji-option">🧯</button>
-                <button type="button" class="emoji-option">🧰</button>
-                <button type="button" class="emoji-option">🧲</button>
-            </div>
-            <button type="button" id="close-emoji-modal" class="secondary-btn" style="width: 100%; margin-top: 12px;">Sluiten</button>
         </div>
-    </div>
+
+        <div class="control-group">
+            <label for="accent-hex">Accentkleur</label>
+            <div class="color-input-wrapper">
+                <input type="color" id="accent-picker" value="#5F85FF">
+                <input type="text" id="accent-hex" class="hex-input" value="#5F85FF" maxlength="7" spellcheck="false">
+            </div>
+        </div>
+
+        <!-- Eigen Opgeslagen Sferen Sectie -->
+        <div class="control-group" style="margin-top: 4px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                <label>Mijn Sferen</label>
+                <button type="button" id="btn-save-theme" class="folder-btn" title="Huidige kleurencombinatie opslaan">＋
+                    Bewaar</button>
+            </div>
+            <div id="custom-presets-container" style="display: flex; flex-direction: column; gap: 6px;">
+                <!-- Wordt dynamisch gevuld met stijlvolle preview-knoppen -->
+            </div>
+        </div>
+    </aside>
 
     <script src="script.js"></script>
 </body>
