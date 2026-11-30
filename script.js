@@ -11,6 +11,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const titleInput = document.getElementById('doc-title');
   const emojiBtn = document.getElementById('doc-emoji');
   const wordCountDisplay = document.getElementById('word-count');
+  const saveStatus = document.getElementById('save-status');
   const fileTree = document.getElementById('file-tree');
   const btnOpenFolder = document.getElementById('btn-open-folder');
   const btnNewFile = document.getElementById('btn-new-file');
@@ -155,6 +156,12 @@ document.addEventListener('DOMContentLoaded', async () => {
 
       const data = await driveRequest({ action: 'read', id: fileItem.id });
       const isDoc = Boolean(data.isDoc ?? fileItem.isDoc);
+      if (isDoc && data.format !== 'html') {
+        throw new Error(
+          'De Google Apps Script-koppeling is verouderd: Google Docs wordt als platte tekst teruggestuurd. ' +
+          'Vervang en deploy de Apps Script-code uit Code.gs, en probeer opnieuw.'
+        );
+      }
       currentFile = { id: fileItem.id, name: data.name || fileItem.name, isDoc };
 
       const rawText = data.content || '';
@@ -163,7 +170,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       let emoji = isDoc ? '📘' : '📄';
       let content = rawText;
 
-      if (isDoc && data.format === 'html') {
+      if (isDoc) {
         const parsedContent = document.createElement('div');
         parsedContent.innerHTML = rawText;
         const firstBlock = parsedContent.firstElementChild;
@@ -182,16 +189,6 @@ document.addEventListener('DOMContentLoaded', async () => {
           if (data.theme.font) setEditorFont(data.theme.font);
           if (data.theme.fontSize) updateFontSize(Number(data.theme.fontSize), false);
         }
-      } else if (isDoc) {
-        const lines = rawText.split(/\r?\n/);
-        const leadingEmoji = extractLeadingEmojiLine(lines[0]);
-        if (leadingEmoji) {
-          emoji = leadingEmoji;
-          lines.shift();
-        }
-        content = lines
-          .map(line => `<p>${line ? escapeHtml(line) : '<br>'}</p>`)
-          .join('');
       } else {
         const emojiMatch = rawText.match(/^<!--EMOJI:(.*?)-->\n/);
         if (emojiMatch) {
@@ -204,9 +201,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       editor.innerHTML = content;
       editor.setAttribute('contenteditable', 'true');
       titleInput.removeAttribute('disabled');
+      saveStatus.textContent = '';
       updateWordCount();
     } catch (err) {
       console.error('Fout bij openen van bestand:', err);
+      saveStatus.textContent = err.message;
       alert('Kon bestand niet openen uit Google Drive: ' + err.message);
     }
   }
@@ -297,12 +296,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         title: currentTitle,
         content: fileContent
       });
+      saveStatus.textContent = '';
 
       if (currentTitle && currentFile.isDoc && currentFile.name !== currentTitle) {
         currentFile.name = currentTitle;
       }
     } catch (err) {
       console.error('Fout bij opslaan naar Drive:', err);
+      saveStatus.textContent = 'Opslaan mislukt. Controleer de Apps Script-koppeling.';
     }
   }
 

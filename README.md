@@ -6,7 +6,11 @@
 web app source with this file and deploy a new version while keeping the same
 folder ID, API token, and deployment URL. Copy the folder ID and API token
 from your existing Apps Script into the two constants at the top of `Code.gs`.
-The app and bridge must both be updated for rich-text syncing to work.
+In Apps Script, choose **Deploy → Manage deployments → Edit → New version →
+Deploy**. Keep the web app URL unchanged; `script.js` already calls it. The app
+and deployed bridge must both be updated for rich-text syncing to work. If the
+bridge still returns plain text, the app now reports that version mismatch
+instead of silently displaying the note without formatting.
 
 Google Docs notes now round-trip headings, inline text styles, links, lists,
 tables, highlights, callouts, images, and the note's app background/font theme.
