@@ -442,6 +442,54 @@ document.addEventListener('DOMContentLoaded', async () => {
     return range && !range.collapsed ? range : null;
   }
 
+  function getSelectedTextSegments(range) {
+    const segments = [];
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    let node;
+
+    while ((node = walker.nextNode())) {
+      if (!range.intersectsNode(node)) continue;
+      const start = range.startContainer === node ? range.startOffset : 0;
+      const end = range.endContainer === node ? range.endOffset : node.length;
+      if (end > start) segments.push({ node, start, end });
+    }
+
+    return segments;
+  }
+
+  function rangeCoversElement(range, element) {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    const first = walker.nextNode();
+    if (!first) return false;
+
+    let last = first;
+    let node;
+    while ((node = walker.nextNode())) last = node;
+
+    const startPoint = document.createRange();
+    startPoint.setStart(first, 0);
+    startPoint.collapse(true);
+    const endPoint = document.createRange();
+    endPoint.setStart(last, last.length);
+    endPoint.collapse(true);
+
+    return range.compareBoundaryPoints(Range.START_TO_START, startPoint) <= 0
+      && range.compareBoundaryPoints(Range.END_TO_END, endPoint) >= 0;
+  }
+
+  function getColorWrapper(node) {
+    let element = node.parentElement;
+    while (element && editor.contains(element)) {
+      if (element.classList.contains('text-accent') ||
+        element.classList.contains('text-theme-color')) {
+        return element;
+      }
+      if (element === editor) break;
+      element = element.parentElement;
+    }
+    return null;
+  }
+
   function getClosestBlock(node) {
     const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
     return element.closest('p, h1, h2, h3, li, div') || editor;
@@ -518,18 +566,65 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
 
-    if (getClosestBlock(range.startContainer) !== getClosestBlock(range.endContainer)) {
-      alert('Selecteer tekst binnen dezelfde alinea.');
+    const segments = getSelectedTextSegments(range);
+    if (!segments.length) {
       return;
     }
 
-    const span = document.createElement('span');
-    span.className = className;
-    const extracted = range.extractContents();
-    removeThemeColorClasses(extracted);
-    span.appendChild(extracted);
-    range.insertNode(span);
+    const colorStates = segments.map(({ node }) => {
+      const wrapper = getColorWrapper(node);
+      return {
+        wrapper,
+        className: wrapper && wrapper.classList.contains('text-accent')
+          ? 'text-accent'
+          : wrapper ? 'text-theme-color' : null
+      };
+    });
+    const targetClass = colorStates.every(state => state.className === 'text-accent')
+      ? 'text-theme-color'
+      : className;
+    const resultSegments = segments.map(({ node, start, end }) => ({
+      startNode: node,
+      start,
+      endNode: node,
+      end
+    }));
+    const wrappersToUpdate = new Set();
+
+    segments.forEach((_, reverseIndex) => {
+      const index = segments.length - reverseIndex - 1;
+      const segment = segments[index];
+      const state = colorStates[index];
+      if (state.wrapper && rangeCoversElement(range, state.wrapper)) {
+        wrappersToUpdate.add(state.wrapper);
+      } else {
+        const segmentRange = document.createRange();
+        segmentRange.setStart(segment.node, segment.start);
+        segmentRange.setEnd(segment.node, segment.end);
+        const span = document.createElement('span');
+        span.className = targetClass;
+        span.appendChild(segmentRange.extractContents());
+        segmentRange.insertNode(span);
+        resultSegments[index] = {
+          startNode: span.firstChild,
+          start: 0,
+          endNode: span.lastChild,
+          end: span.lastChild.textContent.length
+        };
+      }
+    });
+
+    wrappersToUpdate.forEach(span => {
+      span.classList.remove('text-accent', 'text-theme-color');
+      span.classList.add(targetClass);
+    });
+
+    const restoredRange = document.createRange();
+    restoredRange.setStart(resultSegments[0].startNode, resultSegments[0].start);
+    const lastSegment = resultSegments[resultSegments.length - 1];
+    restoredRange.setEnd(lastSegment.endNode, lastSegment.end);
     selection.removeAllRanges();
+    selection.addRange(restoredRange);
     saveCurrentFile();
   }
 
@@ -588,10 +683,6 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
 
       if (!span.style.cssText) span.removeAttribute('style');
-    });
-
-    root.querySelectorAll('.text-highlight, .text-accent').forEach(span => {
-      removeThemeColorClasses(span);
     });
   }
 
