@@ -292,6 +292,21 @@ body {
     opacity: 0.8;
 }
 
+#editor a.note-button {
+    display: inline-block;
+    padding: 0.45em 0.9em;
+    border-radius: 0.5em;
+    background: var(--accent-color);
+    color: var(--bg-color);
+    font-weight: 600;
+    text-decoration: none;
+}
+
+#editor a.note-button:hover {
+    opacity: 0.88;
+    transform: translateY(-1px);
+}
+
 .notion-callout {
     display: flex;
     align-items: flex-start;

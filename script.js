@@ -213,10 +213,13 @@ h3 { font-size: 1.15em; line-height: 1.3; margin: 0.9em 0.2em; }
 p { margin: 0 0 0.25em; }
 ul, ol { margin: 0.6em 0 1em 1.4em; }
 li { margin-bottom: 0.25em; }
+table { width: 100%; border-collapse: collapse; margin: 1.4em 0; }
+td, th { border: 1px solid ${noteTheme.text}; padding: 8px 12px; text-align: left; vertical-align: top; }
 img { max-width: 100%; height: auto; }
 .text-highlight { background: ${noteTheme.accent}; color: ${noteTheme.bg}; }
 .text-accent { color: ${noteTheme.accent}; }
 .text-theme-color { color: ${noteTheme.text}; }
+.note-button { display: inline-block; padding: 0.45em 0.9em; border-radius: 0.5em; background: ${noteTheme.accent}; color: ${noteTheme.bg}; font-weight: 600; text-decoration: none; }
 </style>
 </head>
 <body>${sanitizeNoteHtml(bodyHtml)}</body>
@@ -893,6 +896,157 @@ img { max-width: 100%; height: auto; }
     return range && !range.collapsed ? range : null;
   }
 
+  // Vraagt om een veilige link. Een adres zonder begin krijgt automatisch https://.
+  function getNoteLinkUrl() {
+    const enteredUrl = prompt('Naar welk website- of mailadres moet de link gaan?', 'https://');
+    if (enteredUrl === null) return null;
+
+    const url = enteredUrl.trim();
+    if (!url) return null;
+
+    if (/^[a-z][a-z\d+.-]*:/i.test(url) && !/^(https?:\/\/|mailto:)/i.test(url)) {
+      alert('Gebruik een adres dat begint met https://, http:// of mailto:.');
+      return null;
+    }
+
+    return /^(https?:\/\/|mailto:|#)/i.test(url) ? url : `https://${url}`;
+  }
+
+  // Maakt een gewone link of een opvallende knoplink van geselecteerde tekst.
+  function insertLink(asButton = false) {
+    if (!currentFile) {
+      alert('Open eerst een notitie.');
+      return;
+    }
+
+    const range = getEditorRange();
+    if (!range) {
+      alert('Klik eerst in de notitie waar de link moet komen.');
+      return;
+    }
+
+    const url = getNoteLinkUrl();
+    if (!url) return;
+
+    const startNode = range.startContainer.nodeType === Node.TEXT_NODE
+      ? range.startContainer.parentElement
+      : range.startContainer;
+    const existingLink = startNode.closest('a');
+
+    // Als de cursor al in een link staat, pas die link aan in plaats van links te stapelen.
+    if (existingLink && editor.contains(existingLink)
+      && (range.collapsed || existingLink.contains(range.commonAncestorContainer))) {
+      existingLink.setAttribute('href', url);
+      existingLink.classList.toggle('note-button', asButton);
+      saveCurrentFile();
+      return;
+    }
+
+    // Houd een nieuwe link binnen één alinea; zo wordt geen ongeldige link over meerdere regels gemaakt.
+    if (!range.collapsed
+      && getClosestBlock(range.startContainer) !== getClosestBlock(range.endContainer)) {
+      alert('Selecteer tekst binnen één regel om er een link van te maken.');
+      return;
+    }
+
+    const link = document.createElement('a');
+    link.setAttribute('href', url);
+    if (asButton) link.className = 'note-button';
+
+    if (range.collapsed) {
+      const label = prompt(asButton ? 'Tekst op de knop:' : 'Tekst van de link:', asButton ? 'Openen' : 'Link');
+      if (!label?.trim()) return;
+      link.textContent = label.trim();
+      range.insertNode(link);
+    } else {
+      link.appendChild(range.extractContents());
+      range.insertNode(link);
+    }
+
+    // Zet de cursor achter de nieuwe link zodat je direct verder kunt typen.
+    editor.focus();
+    const caret = document.createRange();
+    caret.setStartAfter(link);
+    caret.collapse(true);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(caret);
+    saveCurrentFile();
+  }
+
+  // Voegt een tabel toe na de huidige regel en zet de cursor in de eerste cel.
+  function insertTable() {
+    if (!currentFile) {
+      alert('Open eerst een notitie.');
+      return;
+    }
+
+    const rowInput = prompt('Hoeveel rijen moet de tabel hebben? (1-20)', '2');
+    if (rowInput === null) return;
+    const rowCount = Number(rowInput);
+    if (!Number.isInteger(rowCount) || rowCount < 1 || rowCount > 20) {
+      alert('Kies een heel aantal rijen tussen 1 en 20.');
+      return;
+    }
+
+    const columnInput = prompt('Hoeveel kolommen moet de tabel hebben? (1-20)', '2');
+    if (columnInput === null) return;
+    const columnCount = Number(columnInput);
+    if (!Number.isInteger(columnCount) || columnCount < 1 || columnCount > 20) {
+      alert('Kies een heel aantal kolommen tussen 1 en 20.');
+      return;
+    }
+
+    const range = getEditorRange();
+    if (!range) {
+      alert('Klik eerst in de notitie waar de tabel moet komen.');
+      return;
+    }
+
+    const table = document.createElement('table');
+    const body = document.createElement('tbody');
+    let firstCell = null;
+    for (let rowIndex = 0; rowIndex < rowCount; rowIndex++) {
+      const row = document.createElement('tr');
+      for (let columnIndex = 0; columnIndex < columnCount; columnIndex++) {
+        const cell = document.createElement('td');
+        cell.appendChild(document.createElement('br'));
+        if (!firstCell) firstCell = cell;
+        row.appendChild(cell);
+      }
+      body.appendChild(row);
+    }
+    table.appendChild(body);
+
+    // Vervang eventuele geselecteerde tekst en plaats de tabel buiten een alinea, lijst of andere tabel.
+    range.deleteContents();
+    const startElement = range.startContainer.nodeType === Node.TEXT_NODE
+      ? range.startContainer.parentElement
+      : range.startContainer;
+    const insertionContainer = startElement.closest('table, ul, ol, .notion-callout')
+      || (getClosestBlock(range.startContainer) !== editor ? getClosestBlock(range.startContainer) : null);
+
+    if (insertionContainer?.parentNode) {
+      insertionContainer.parentNode.insertBefore(table, insertionContainer.nextSibling);
+    } else {
+      range.insertNode(table);
+    }
+
+    // Een lege alinea na de tabel maakt het makkelijk om eronder verder te schrijven.
+    const followingParagraph = document.createElement('p');
+    followingParagraph.appendChild(document.createElement('br'));
+    table.parentNode.insertBefore(followingParagraph, table.nextSibling);
+
+    editor.focus();
+    const caret = document.createRange();
+    caret.selectNodeContents(firstCell);
+    caret.collapse(true);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(caret);
+    saveCurrentFile();
+  }
+
   // Vindt de stukjes tekst die binnen de selectie vallen, ook over meerdere regels.
   function getSelectedTextSegments(range) {
     const segments = [];
@@ -1179,6 +1333,17 @@ img { max-width: 100%; height: auto; }
   const colorButton = document.getElementById('btn-color');
   colorButton.addEventListener('mousedown', (event) => event.preventDefault());
   colorButton.addEventListener('click', () => wrapSelectedText('text-accent'));
+
+  // Voorkom dat een werkbalkklik de selectie wist voordat de link/tabel-knop die kan gebruiken.
+  const insertLinkButton = document.getElementById('btn-insert-link');
+  const insertTableButton = document.getElementById('btn-insert-table');
+  const insertButtonButton = document.getElementById('btn-insert-button');
+  [insertLinkButton, insertTableButton, insertButtonButton].forEach(button => {
+    button.addEventListener('mousedown', event => event.preventDefault());
+  });
+  insertLinkButton.addEventListener('click', () => insertLink());
+  insertTableButton.addEventListener('click', insertTable);
+  insertButtonButton.addEventListener('click', () => insertLink(true));
 
   editor.addEventListener('click', (e) => {
     if (e.altKey) return;
