@@ -267,7 +267,7 @@ body {
 }
 
 #editor p {
-    margin: 0 0 0.25em;
+    margin: 0 0 0.1em;
 }
 
 #editor ul,
@@ -407,7 +407,7 @@ body {
 .control-sidebar.collapsed .control-section,
 .control-sidebar.collapsed .control-divider,
 .control-sidebar.collapsed .control-sidebar-footer,
-.control-sidebar.collapsed > .control-group,
+.control-sidebar.collapsed>.control-group,
 .control-sidebar.collapsed #btn-collapse-right {
     display: none;
 }
