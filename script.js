@@ -6,6 +6,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   let isDriveConnected = false;
   let currentFile = null; // { id, name, isDoc }
   let saveTimeout = null;
+  let isLoadingFile = false;
+  let openRequestSequence = 0;
 
   const editor = document.getElementById('editor');
   const wordCountDisplay = document.getElementById('word-count');
@@ -189,11 +191,18 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   async function openFile(fileItem, element) {
+    const requestSequence = ++openRequestSequence;
+    isLoadingFile = true;
+    clearTimeout(saveTimeout);
+    saveTimeout = null;
+
     try {
       document.querySelectorAll('.tree-item').forEach(el => el.classList.remove('active'));
       element.classList.add('active');
 
       const data = await driveRequest({ action: 'read', id: fileItem.id });
+      if (requestSequence !== openRequestSequence) return;
+
       const isDoc = Boolean(data.isDoc ?? fileItem.isDoc);
       if (isDoc && data.format !== 'html') {
         throw new Error(
@@ -234,9 +243,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       updateWordCount();
       updateFontSizeDisplay();
     } catch (err) {
+      if (requestSequence !== openRequestSequence) return;
       console.error('Fout bij openen van bestand:', err);
       saveStatus.textContent = err.message;
       alert('Kon bestand niet openen uit Google Drive: ' + err.message);
+    } finally {
+      if (requestSequence === openRequestSequence) isLoadingFile = false;
     }
   }
 
@@ -273,7 +285,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // --- 3. AUTOMATISCH OPSLAAN NAAR GOOGLE DRIVE ---
   async function saveCurrentFile() {
-    if (!currentFile || !isDriveConnected) return;
+    if (!currentFile || !isDriveConnected || isLoadingFile) return;
     try {
       const currentTitle = currentFile.name.replace(/\.[^/.]+$/, '');
 
