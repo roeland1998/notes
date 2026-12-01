@@ -6,6 +6,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   let isDriveConnected = false;
   let currentFile = null; // { id, name, isDoc }
   let saveTimeout = null;
+  let saveQueue = Promise.resolve();
   let isLoadingFile = false;
   let openRequestSequence = 0;
 
@@ -286,37 +287,43 @@ document.addEventListener('DOMContentLoaded', async () => {
   // --- 3. AUTOMATISCH OPSLAAN NAAR GOOGLE DRIVE ---
   async function saveCurrentFile() {
     if (!currentFile || !isDriveConnected || isLoadingFile) return;
+    const file = currentFile;
+    const currentTitle = file.name.replace(/\.[^/.]+$/, '');
+    const fileContent = file.isDoc
+      ? {
+        theme: {
+          bg: bgPicker.value.toUpperCase(),
+          text: textPicker.value.toUpperCase(),
+          accent: accentPicker.value.toUpperCase(),
+          font: getComputedStyle(document.documentElement).getPropertyValue('--editor-font').trim(),
+          fontSize: currentFontSize
+        },
+        nodes: Array.from(editor.childNodes, serializeNode).filter(Boolean)
+      }
+      : editor.innerHTML;
+    const request = {
+      action: 'save',
+      id: file.id,
+      title: currentTitle,
+      content: fileContent
+    };
+    const pendingSave = saveQueue.then(() => driveRequest(request));
+    saveQueue = pendingSave.catch(() => {});
+
     try {
-      const currentTitle = currentFile.name.replace(/\.[^/.]+$/, '');
-
-      const fileContent = currentFile.isDoc
-        ? {
-          theme: {
-            bg: bgPicker.value.toUpperCase(),
-            text: textPicker.value.toUpperCase(),
-            accent: accentPicker.value.toUpperCase(),
-            font: getComputedStyle(document.documentElement).getPropertyValue('--editor-font').trim(),
-            fontSize: currentFontSize
-          },
-          nodes: Array.from(editor.childNodes, serializeNode).filter(Boolean)
-        }
-        : editor.innerHTML;
-
-      await driveRequest({
-        action: 'save',
-        id: currentFile.id,
-        title: currentTitle,
-        content: fileContent
-      });
+      await pendingSave;
+      if (currentFile?.id !== file.id) return;
       saveStatus.textContent = '';
 
-      if (currentTitle && currentFile.isDoc && currentFile.name !== currentTitle) {
-        currentFile.name = currentTitle;
+      if (currentTitle && file.isDoc && file.name !== currentTitle) {
+        file.name = currentTitle;
       }
     } catch (err) {
       console.error('Fout bij opslaan naar Drive:', err);
       const message = err instanceof Error ? err.message : String(err);
-      saveStatus.textContent = `Opslaan mislukt: ${message}`;
+      if (currentFile?.id === file.id) {
+        saveStatus.textContent = `Opslaan mislukt: ${message}`;
+      }
     }
   }
 
