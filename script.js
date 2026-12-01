@@ -1,21 +1,37 @@
+// Dit bestand bestuurt de knoppen, editor en opslag van Atelier.
+// Deze startregel wacht tot de HTML-pagina klaar is voordat de code elementen opzoekt.
 document.addEventListener('DOMContentLoaded', async () => {
-  // --- GOOGLE DRIVE VIA APPS SCRIPT CONFIGURATIE ---
+  // Leeswijzer: `const` is een vaste naam, `let` mag later veranderen,
+  // `function` groepeert herbruikbare stappen en `async/await` wacht op bijvoorbeeld een bestand.
+  // `addEventListener` voert code uit als iemand klikt, typt of een andere actie doet.
+  // --- GOOGLE APPS SCRIPT-OVERDRACHT ---
+  // Deze gegevens verbinden de twee optionele functies met de Apps Script-code:
+  // oude notities kopiëren uit Drive en een losse Google Doc maken om te delen.
   const DRIVE_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwzLCDNeOkPTEqMJtWHADG87WmpyB8p-iSYl2hshemOgyKYqU8K6oWeyAM83Ltmvzv71Q/exec';
   const DRIVE_API_TOKEN = 'API_Roeland_2026';
 
-  let isDriveConnected = false;
-  let currentFile = null; // { id, name, isDoc }
+  // IndexedDB bewaart alleen de koppeling naar de gekozen map, niet de notitietekst.
+  const LOCAL_DB_NAME = 'atelier-local-files';
+  const LOCAL_DB_STORE = 'settings';
+  // `let` is een waarde die later kan veranderen; `null` betekent hier: nog niets gekozen.
+  let localDirectoryHandle = null;
+  let currentFile = null;
   let saveTimeout = null;
+  // Deze wachtrij voert autosaves één voor één uit zodat ze elkaar niet overschrijven.
   let saveQueue = Promise.resolve();
   let isLoadingFile = false;
+  // Dit nummer zorgt dat een trage oude open-actie een nieuwere niet terugdraait.
   let openRequestSequence = 0;
 
+  // `getElementById` koppelt JavaScript aan bestaande elementen in index.html.
   const editor = document.getElementById('editor');
   const wordCountDisplay = document.getElementById('word-count');
   const saveStatus = document.getElementById('save-status');
   const fileTree = document.getElementById('file-tree');
   const btnOpenFolder = document.getElementById('btn-open-folder');
   const btnNewFile = document.getElementById('btn-new-file');
+  const btnImportDrive = document.getElementById('btn-import-drive');
+  const btnExportDoc = document.getElementById('btn-export-doc');
 
   const bgPicker = document.getElementById('bg-picker');
   const bgHex = document.getElementById('bg-hex');
@@ -42,6 +58,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const btnMobileFormat = document.getElementById('btn-mobile-format');
   const mobileQuery = window.matchMedia('(max-width: 860px)');
 
+  // Sluit beide mobiele menu's en zet hun toegankelijkheidsstatus terug.
   function closeMobileSidebars() {
     leftSidebar.classList.remove('mobile-open');
     rightSidebar.classList.remove('mobile-open');
@@ -51,6 +68,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     btnMobileFormat.setAttribute('aria-expanded', 'false');
   }
 
+  // Opent of sluit één zijmenu op een smal scherm.
   function toggleMobileSidebar(sidebar, button) {
     const shouldOpen = !sidebar.classList.contains('mobile-open');
     closeMobileSidebars();
@@ -63,6 +81,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
+  // Een klik op deze knoppen toont het bijbehorende menu op mobiel.
   btnMobileFiles.addEventListener('click', () => toggleMobileSidebar(leftSidebar, btnMobileFiles));
   btnMobileFormat.addEventListener('click', () => toggleMobileSidebar(rightSidebar, btnMobileFormat));
   mobileBackdrop.addEventListener('click', closeMobileSidebars);
@@ -77,6 +96,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  // Op een groot scherm klappen deze knoppen de zijbalken in of uit.
   btnCollapseLeft.addEventListener('click', () => {
     if (mobileQuery.matches) closeMobileSidebars();
     else leftSidebar.classList.add('collapsed');
@@ -88,10 +108,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   btnExpandRight.addEventListener('click', () => rightSidebar.classList.remove('collapsed'));
 
-  // --- 1. GOOGLE DRIVE KOPPELEN & BESTANDEN LADEN ---
+  // --- 1. LOKALE BESTANDEN EN DRIVE-OVERDRACHT ---
+  // Vraagt informatie op bij Apps Script; alleen Drive-import en Docs-export gebruiken dit.
   async function driveRequest(params) {
     const url = new URL(DRIVE_SCRIPT_URL);
     url.searchParams.set('token', DRIVE_API_TOKEN);
+    // Opslaan van de Google Doc stuurt de gegevens in de berichtinhoud; andere acties gebruiken de URL.
     const isSave = params.action === 'save';
     const options = {};
     if (isSave) {
@@ -106,6 +128,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       });
     }
 
+    // `await` wacht op antwoord van Google voordat de functie verdergaat.
     const res = await fetch(url.toString(), options);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
@@ -113,44 +136,369 @@ document.addEventListener('DOMContentLoaded', async () => {
     return data;
   }
 
-  async function initDriveFolder() {
-    if (!DRIVE_SCRIPT_URL || DRIVE_SCRIPT_URL.startsWith('PLAK_HIER')) {
-      alert('Vul eerst jouw Google Apps Script Web App URL in bovenaan script.js.');
-      return;
-    }
-
-    const data = await driveRequest({ action: 'list' });
-    isDriveConnected = true;
-    localStorage.setItem('atelier_drive_linked', '1');
-    btnNewFile.removeAttribute('disabled');
-    btnOpenFolder.textContent = '↻ Map';
-    btnOpenFolder.title = `Verbonden met Drive-map: ${data.folderName}`;
-    renderFileTree(data.items || []);
+  // Leest de huidige kleuren en het lettertype uit de instellingen van Atelier.
+  function getCurrentTheme() {
+    return {
+      bg: bgPicker.value.toUpperCase(),
+      text: textPicker.value.toUpperCase(),
+      accent: accentPicker.value.toUpperCase(),
+      font: getComputedStyle(document.documentElement).getPropertyValue('--editor-font').trim(),
+      fontSize: currentFontSize
+    };
   }
 
-  btnOpenFolder.addEventListener('click', async () => {
-    try {
-      btnOpenFolder.textContent = '⏳ Laden...';
-      await initDriveFolder();
-    } catch (err) {
-      console.error('Kon Google Drive-map niet koppelen:', err);
-      btnOpenFolder.textContent = '＋ Map';
-      alert('Kon geen verbinding maken met Google Drive: ' + err.message);
-    }
-  });
+  // Zet speciale tekens om zodat tekst veilig in HTML-attributen kan worden geplaatst.
+  function escapeHtmlValue(value) {
+    return String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
 
-  if (localStorage.getItem('atelier_drive_linked') === '1') {
-    initDriveFolder().catch(() => {
-      btnOpenFolder.textContent = '＋ Map';
+  // Accepteert alleen een kleur in de vorm #RRGGBB; anders wordt de standaardkleur gebruikt.
+  function safeThemeColor(value, fallback) {
+    const color = String(value || '');
+    return /^#[0-9A-F]{6}$/i.test(color) ? color.toUpperCase() : fallback;
+  }
+
+  // Verwijdert actieve of onveilige HTML uit een notitie voordat die in de editor wordt geopend.
+  function sanitizeNoteHtml(html) {
+    const parsed = new DOMParser().parseFromString(String(html || ''), 'text/html');
+    // Verwijder elementen die scripts kunnen uitvoeren of inhoud buiten de notitie kunnen laden.
+    parsed.body.querySelectorAll('script, style, iframe, object, embed, form, svg, math, video, audio')
+      .forEach(element => element.remove());
+    parsed.body.querySelectorAll('*').forEach(element => {
+      Array.from(element.attributes).forEach(attribute => {
+        const name = attribute.name.toLowerCase();
+        const value = attribute.value.trim();
+        // Verwijder gebeurteniscode en attributen die verborgen bronnen kunnen laden.
+        if (name.startsWith('on') || ['srcdoc', 'srcset', 'background'].includes(name)) {
+          element.removeAttribute(attribute.name);
+          return;
+        }
+        // Laat alleen gewone web-, e-mail- en interne links toe (plus afbeeldingen).
+        if (['href', 'src', 'xlink:href', 'formaction'].includes(name)) {
+          const safeUrl = /^(https?:|mailto:|#)/i.test(value)
+            || (name === 'src' && /^data:image\/(?:png|gif|jpe?g|webp);base64,/i.test(value));
+          if (!safeUrl) element.removeAttribute(attribute.name);
+        }
+        if (name === 'style' && /(url\s*\(|expression\s*\()/i.test(value)) {
+          element.removeAttribute(attribute.name);
+        }
+      });
+    });
+    return parsed.body.innerHTML;
+  }
+
+  // Bouwt een zelfstandig HTML-bestand: notitietekst, opmaak en gekozen thema zitten erin.
+  // De regels tussen de backticks zijn uitvoerbare HTML/CSS-tekst, geen JavaScript-commentaar.
+  function makeHtmlDocument(title, bodyHtml, theme) {
+    const noteTheme = {
+      ...(theme || {}),
+      bg: safeThemeColor(theme.bg, '#FAF4EE'),
+      text: safeThemeColor(theme.text, '#874800'),
+      accent: safeThemeColor(theme.accent, '#5F85FF')
+    };
+    const fontSize = Math.max(8, Math.min(96, Number(noteTheme.fontSize) || 17));
+    const metadata = escapeHtmlValue(JSON.stringify(noteTheme));
+    return `<!doctype html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="atelier-theme" content="${metadata}">
+<title>${escapeHtmlValue(title)}</title>
+<style>
+body { background: ${noteTheme.bg}; color: ${noteTheme.text}; font-size: ${fontSize}px; line-height: 1.5; }
+h1 { font-size: 1.7em; line-height: 1.2; margin: 1.2em 0 0.3em; }
+h2 { font-size: 1.35em; line-height: 1.25; margin: 1em 0 0.25em; }
+h3 { font-size: 1.15em; line-height: 1.3; margin: 0.9em 0.2em; }
+p { margin: 0 0 0.25em; }
+ul, ol { margin: 0.6em 0 1em 1.4em; }
+li { margin-bottom: 0.25em; }
+img { max-width: 100%; height: auto; }
+.text-highlight { background: ${noteTheme.accent}; color: ${noteTheme.bg}; }
+.text-accent { color: ${noteTheme.accent}; }
+.text-theme-color { color: ${noteTheme.text}; }
+</style>
+</head>
+<body>${sanitizeNoteHtml(bodyHtml)}</body>
+</html>`;
+  }
+
+  // Maakt van een notitienaam een geldige bestandsnaam die eindigt op .html.
+  function makeHtmlFilename(name) {
+    const stem = String(name || '').trim().replace(/\.[^/.]+$/, '')
+      .replace(/[\\/:*?"<>|]/g, '-').replace(/^\.+|\.+$/g, '').trim();
+    return stem ? `${stem}.html` : null;
+  }
+
+  // Maakt een mapnaam veilig voor het bestandssysteem van de computer.
+  function safeDirectoryName(name) {
+    return String(name || '').trim().replace(/[\\/:*?"<>|]/g, '-')
+      .replace(/^\.+|\.+$/g, '').trim() || 'Map';
+  }
+
+  // Zoekt een vrije bestandsnaam; als die al bestaat, probeert de functie bijvoorbeeld "(2)".
+  async function createUniqueFileHandle(directoryHandle, fileName) {
+    const stem = fileName.replace(/\.html$/i, '');
+    for (let suffix = 1; suffix < 10000; suffix++) {
+      const candidate = `${stem}${suffix === 1 ? '' : ` (${suffix})`}.html`;
+      try {
+        await directoryHandle.getFileHandle(candidate);
+      } catch (error) {
+        if (error.name === 'NotFoundError') {
+          return {
+            name: candidate,
+            handle: await directoryHandle.getFileHandle(candidate, { create: true })
+          };
+        }
+        if (error.name !== 'TypeMismatchError') throw error;
+      }
+    }
+    throw new Error('Er konden geen unieke bestandsnamen worden gemaakt.');
+  }
+
+  // Doet hetzelfde als de vorige functie, maar dan voor een nieuwe map.
+  async function createUniqueDirectoryHandle(directoryHandle, name) {
+    const baseName = safeDirectoryName(name);
+    for (let suffix = 1; suffix < 10000; suffix++) {
+      const candidate = `${baseName}${suffix === 1 ? '' : ` (${suffix})`}`;
+      try {
+        await directoryHandle.getDirectoryHandle(candidate);
+      } catch (error) {
+        if (error.name === 'NotFoundError') {
+          return {
+            name: candidate,
+            handle: await directoryHandle.getDirectoryHandle(candidate, { create: true })
+          };
+        }
+        if (error.name !== 'TypeMismatchError') throw error;
+      }
+    }
+    throw new Error('Er konden geen unieke mapnamen worden gemaakt.');
+  }
+
+  // Schrijft de notitie als één compleet HTML-bestand naar de gekozen map.
+  async function writeLocalDocument(handle, bodyHtml, theme, title) {
+    const writable = await handle.createWritable();
+    try {
+      await writable.write(makeHtmlDocument(title, bodyHtml, theme));
+      await writable.close();
+    } catch (error) {
+      try {
+        await writable.abort();
+      } catch (abortError) {
+        console.error('Kon het tijdelijke schrijfbestand niet opruimen:', abortError);
+      }
+      throw error;
+    }
+  }
+
+  // Slaat de notitie alleen op als niemand het bestand intussen buiten Atelier heeft veranderd.
+  async function saveLocalFile(file, bodyHtml, theme, title) {
+    const currentVersion = await file.handle.getFile();
+    if (Number.isFinite(file.lastModified)
+      && (currentVersion.lastModified !== file.lastModified || currentVersion.size !== file.size)) {
+      const error = new Error(
+        'Dit bestand is buiten Atelier gewijzigd. Kopieer eventuele wijzigingen en open de notitie opnieuw.'
+      );
+      // Deze eigen foutnaam laat de rest van de app herkennen dat er een wijzigingsconflict is.
+      error.name = 'ExternalModificationError';
+      throw error;
+    }
+    await writeLocalDocument(file.handle, bodyHtml, theme, title);
+    const savedVersion = await file.handle.getFile();
+    file.lastModified = savedVersion.lastModified;
+    file.size = savedVersion.size;
+    file.externalConflict = false;
+  }
+
+  // Ververs de lijst links zodat nieuwe of gekopieerde bestanden meteen zichtbaar zijn.
+  async function refreshLocalFileTree() {
+    if (!localDirectoryHandle) return;
+    renderFileTree(await collectLocalFiles(localDirectoryHandle));
+  }
+
+  // Zet een Drive-document om naar HTML die in een lokaal .html-bestand kan worden opgeslagen.
+  function localBodyFromDriveFile(data, name) {
+    const raw = String(data.content || '');
+    if (data.isDoc) return sanitizeNoteHtml(raw) || '<p><br></p>';
+    if (/\.html?$/i.test(name)) {
+      return sanitizeNoteHtml(raw) || '<p><br></p>';
+    }
+    return raw.split(/\r?\n/).map(line =>
+      `<p>${line ? escapeHtmlValue(line) : '<br>'}</p>`
+    ).join('');
+  }
+
+  // Kopieert notities en eventuele submappen uit Drive; de originelen worden niet aangepast.
+  async function copyDriveItemsToLocal(items, directoryHandle, state) {
+    for (const item of items) {
+      if (item.kind === 'directory') {
+        const directory = await createUniqueDirectoryHandle(directoryHandle, item.name);
+        await copyDriveItemsToLocal(item.children || [], directory.handle, state);
+        continue;
+      }
+
+      const data = await driveRequest({ action: 'read', id: item.id });
+      const file = await createUniqueFileHandle(directoryHandle, makeHtmlFilename(item.name) || 'notitie.html');
+      await writeLocalDocument(
+        file.handle,
+        localBodyFromDriveFile(data, item.name),
+        data.theme || getCurrentTheme(),
+        file.name
+      );
+      state.imported++;
+      saveStatus.textContent = `Drive-notities kopiëren… (${state.imported})`;
+    }
+  }
+
+  // Opent de kleine browserdatabase waarin de mapkoppeling wordt onthouden.
+  function openLocalDatabase() {
+    return new Promise((resolve, reject) => {
+      const request = indexedDB.open(LOCAL_DB_NAME, 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore(LOCAL_DB_STORE);
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error || new Error('Lokale opslag kon niet worden geopend.'));
     });
   }
 
+  // Leest de eerder gekozen mapkoppeling uit de browserdatabase.
+  async function loadStoredDirectoryHandle() {
+    const database = await openLocalDatabase();
+    return new Promise((resolve, reject) => {
+      const transaction = database.transaction(LOCAL_DB_STORE, 'readonly');
+      const request = transaction.objectStore(LOCAL_DB_STORE).get('directory');
+      request.onsuccess = () => {
+        database.close();
+        resolve(request.result || null);
+      };
+      request.onerror = () => {
+        database.close();
+        reject(request.error || new Error('De gekoppelde map kon niet worden hersteld.'));
+      };
+    });
+  }
+
+  // Bewaart de mapkoppeling zodat Atelier die later opnieuw kan aanbieden.
+  async function storeDirectoryHandle(handle) {
+    const database = await openLocalDatabase();
+    return new Promise((resolve, reject) => {
+      const transaction = database.transaction(LOCAL_DB_STORE, 'readwrite');
+      transaction.objectStore(LOCAL_DB_STORE).put(handle, 'directory');
+      transaction.oncomplete = () => {
+        database.close();
+        resolve();
+      };
+      transaction.onerror = () => {
+        database.close();
+        reject(transaction.error || new Error('De mapkoppeling kon niet worden opgeslagen.'));
+      };
+      transaction.onabort = () => {
+        database.close();
+        reject(transaction.error || new Error('De mapkoppeling is niet opgeslagen.'));
+      };
+    });
+  }
+
+  // Doorzoekt de gekozen map en maakt een lijst van alle HTML-notities en submappen.
+  async function collectLocalFiles(directoryHandle, parentPath = '') {
+    const items = [];
+    for await (const [name, handle] of directoryHandle.entries()) {
+      if (name.startsWith('.')) continue;
+      if (handle.kind === 'directory') {
+        const children = await collectLocalFiles(handle, `${parentPath}${name}/`);
+        if (children.length) {
+          items.push({ kind: 'directory', name, children });
+        }
+      } else if (name.toLowerCase().endsWith('.html')) {
+        items.push({
+          kind: 'file',
+          id: `${parentPath}${name}`,
+          name,
+          handle
+        });
+      }
+    }
+    items.sort((first, second) =>
+      first.kind === second.kind ? first.name.localeCompare(second.name) :
+        first.kind === 'directory' ? -1 : 1
+    );
+    return items;
+  }
+
+  // Activeert een map in Atelier en vult daarna de bestandslijst.
+  async function connectLocalFolder(handle) {
+    localDirectoryHandle = handle;
+    await storeDirectoryHandle(handle);
+    clearTimeout(saveTimeout);
+    saveTimeout = null;
+    currentFile = null;
+    editor.innerHTML = '';
+    editor.setAttribute('contenteditable', 'false');
+    const items = await collectLocalFiles(handle);
+    renderFileTree(items);
+    btnNewFile.disabled = false;
+    btnImportDrive.disabled = false;
+    btnExportDoc.disabled = true;
+    btnOpenFolder.textContent = 'Andere map';
+    btnOpenFolder.title = `Kies een andere lokale map (nu: ${handle.name})`;
+    saveStatus.textContent = `Lokale map geopend: ${handle.name}`;
+    updateWordCount();
+  }
+
+  // De gebruiker kiest zelf een map; browsers vragen hiervoor toestemming.
+  btnOpenFolder.addEventListener('click', async () => {
+    if (typeof window.showDirectoryPicker !== 'function') {
+      alert('Maptoegang is niet beschikbaar. Open Atelier in Chrome of Edge via een beveiligde verbinding (HTTPS).');
+      return;
+    }
+
+    try {
+      const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+      if (currentFile && !await saveCurrentFile()) {
+        if (!currentFile?.externalConflict || !confirm(
+          'Deze notitie is buiten Atelier gewijzigd. Open de versie van de lokale map en verwerp de niet-opgeslagen tekst in Atelier?'
+        )) return;
+      }
+      await connectLocalFolder(handle);
+    } catch (err) {
+      if (err.name === 'AbortError') return;
+      console.error('Kon de lokale map niet openen:', err);
+      alert('Kon de lokale map niet openen: ' + err.message);
+    }
+  });
+
+  // Probeer bij het starten de vorige map terug te vinden; toestemming kan opnieuw nodig zijn.
+  loadStoredDirectoryHandle().then(async handle => {
+    if (!handle) return;
+    localDirectoryHandle = handle;
+    if (await handle.queryPermission({ mode: 'readwrite' }) === 'granted') {
+      await connectLocalFolder(handle);
+    } else {
+      btnOpenFolder.textContent = 'Koppel map';
+      btnOpenFolder.title = 'Klik om opnieuw een lokale map te kiezen';
+    }
+  }).catch(err => {
+    console.error('Kon de lokale mapkoppeling niet herstellen:', err);
+    saveStatus.textContent = err.message;
+  });
+
+  // Vult de linkerzijbalk met de map- en bestandsnamen.
   function renderFileTree(items) {
     fileTree.innerHTML = '';
+    if (!items.length) {
+      const emptyState = document.createElement('div');
+      emptyState.className = 'empty-folder-state';
+      emptyState.textContent = 'Geen HTML-notities in deze map. Maak een nieuwe notitie of kopieer ze uit Drive.';
+      fileTree.appendChild(emptyState);
+      return;
+    }
     const treeFrag = buildTree(items);
     fileTree.appendChild(treeFrag);
   }
 
+  // Maakt klikbare elementen voor mappen en notities, ook voor geneste submappen.
   function buildTree(items) {
     const container = document.createElement('div');
     container.className = 'folder-contents';
@@ -171,8 +519,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       } else if (item.kind === 'file') {
         const fileDiv = document.createElement('div');
         fileDiv.className = 'tree-item';
+        fileDiv.dataset.fileId = item.id;
         fileDiv.textContent = item.name;
         fileDiv.addEventListener('click', () => {
+          // Open de gekozen notitie en verberg het menu op kleine schermen.
           openFile(item, fileDiv);
           if (mobileQuery.matches) closeMobileSidebars();
         });
@@ -182,64 +532,66 @@ document.addEventListener('DOMContentLoaded', async () => {
     return container;
   }
 
-  function extractLeadingEmojiLine(line) {
-    const trimmed = (line || '').trim();
-    if (!trimmed) return null;
-    const withoutVariation = trimmed.replace(/[\uFE0E\uFE0F]/g, '');
-    if (!withoutVariation || withoutVariation.length > 8) return null;
-    const emojiRegex = /^(\p{Extended_Pictographic}|\p{Emoji_Presentation})+$/u;
-    return emojiRegex.test(withoutVariation) ? trimmed : null;
+  // Leest een lokaal HTML-bestand en haalt notitietekst en opgeslagen thema eruit.
+  async function readLocalDocument(fileItem) {
+    const file = await fileItem.handle.getFile();
+    const parsed = new DOMParser().parseFromString(await file.text(), 'text/html');
+    const themeMeta = parsed.querySelector('meta[name="atelier-theme"]');
+    return {
+      name: fileItem.name,
+      content: sanitizeNoteHtml(parsed.body.innerHTML),
+      theme: themeMeta ? JSON.parse(themeMeta.content) : null,
+      lastModified: file.lastModified,
+      size: file.size
+    };
   }
 
+  // Slaat de huidige notitie op en opent daarna het gekozen lokale bestand.
   async function openFile(fileItem, element) {
+    // Elke open-actie krijgt een volgnummer om snelle opeenvolgende klikken goed af te handelen.
     const requestSequence = ++openRequestSequence;
-    isLoadingFile = true;
     clearTimeout(saveTimeout);
     saveTimeout = null;
+
+    // Bewaar eerst de vorige notitie; bij een extern wijzigingsconflict vraagt Atelier om bevestiging.
+    if (currentFile && !isLoadingFile && !await saveCurrentFile()) {
+      if (!currentFile?.externalConflict || !confirm(
+        'Deze notitie is buiten Atelier gewijzigd. Open de versie van de lokale map en verwerp de niet-opgeslagen tekst in Atelier?'
+      )) return;
+    }
+    if (requestSequence !== openRequestSequence) return;
+    isLoadingFile = true;
 
     try {
       document.querySelectorAll('.tree-item').forEach(el => el.classList.remove('active'));
       element.classList.add('active');
 
-      const data = await driveRequest({ action: 'read', id: fileItem.id });
+      // Lees de HTML van de schijf, niet uit Drive.
+      const data = await readLocalDocument(fileItem);
       if (requestSequence !== openRequestSequence) return;
 
-      const isDoc = Boolean(data.isDoc ?? fileItem.isDoc);
-      if (isDoc && data.format !== 'html') {
-        throw new Error(
-          'De Google Apps Script-koppeling is verouderd: Google Docs wordt als platte tekst teruggestuurd. ' +
-          'Vervang en deploy de Apps Script-code uit Code.gs, en probeer opnieuw.'
-        );
-      }
-      currentFile = { id: fileItem.id, name: data.name || fileItem.name, isDoc };
+      currentFile = {
+        id: fileItem.id,
+        name: data.name || fileItem.name,
+        handle: fileItem.handle,
+        lastModified: data.lastModified,
+        size: data.size
+      };
 
-      const rawText = data.content || '';
-
-      let content = rawText;
-
-      if (isDoc) {
-        const parsedContent = document.createElement('div');
-        parsedContent.innerHTML = rawText;
-        const firstBlock = parsedContent.firstElementChild;
-        const leadingEmoji = firstBlock?.tagName === 'P' &&
-          extractLeadingEmojiLine(firstBlock.textContent);
-        if (leadingEmoji) firstBlock.remove();
-        content = parsedContent.innerHTML;
-        if (data.theme) {
-          if (data.theme.bg) updateBgColor(data.theme.bg);
-          if (data.theme.text) updateTextColor(data.theme.text);
-          if (data.theme.accent) updateAccentColor(data.theme.accent);
-          if (data.theme.font) setEditorFont(data.theme.font);
-          if (data.theme.fontSize) updateFontSize(Number(data.theme.fontSize), false);
-        }
-      } else {
-        content = rawText.replace(/^<!--EMOJI:.*?-->\r?\n/, '');
+      if (data.theme) {
+        if (data.theme.bg) updateBgColor(data.theme.bg);
+        if (data.theme.text) updateTextColor(data.theme.text);
+        if (data.theme.accent) updateAccentColor(data.theme.accent);
+        if (data.theme.font) setEditorFont(data.theme.font);
+        if (data.theme.fontSize) updateFontSize(Number(data.theme.fontSize), false);
       }
 
-      editor.innerHTML = content;
+      // Plaats de notitie terug in de editor en herstel de lijsten en kleurklassen.
+      editor.innerHTML = data.content || '';
       normalizeListMarkup(editor);
       normalizeImportedFormatting(editor);
       editor.setAttribute('contenteditable', 'true');
+      btnExportDoc.disabled = false;
       saveStatus.textContent = '';
       updateWordCount();
       updateFontSizeDisplay();
@@ -247,86 +599,157 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (requestSequence !== openRequestSequence) return;
       console.error('Fout bij openen van bestand:', err);
       saveStatus.textContent = err.message;
-      alert('Kon bestand niet openen uit Google Drive: ' + err.message);
+      alert('Kon bestand niet openen: ' + err.message);
     } finally {
       if (requestSequence === openRequestSequence) isLoadingFile = false;
     }
   }
 
-  // --- 2. NIEUW GOOGLE DOCUMENT MAKEN IN DRIVE ---
+  // --- 2. NIEUWE LOKALE NOTITIE ---
+  // De knop maakt eerst een leeg HTML-bestand en opent het daarna direct.
   btnNewFile.addEventListener('click', async () => {
-    if (!isDriveConnected) return;
-    const rawName = prompt('Naam voor nieuw Google Document:', 'nieuwe-notitie');
+    if (!localDirectoryHandle) return;
+    const rawName = prompt('Naam voor de nieuwe notitie:', 'nieuwe-notitie');
     if (!rawName) return;
 
-    const docName = rawName.trim().replace(/\.[^/.]+$/, '');
-    if (!docName) return;
+    const fileName = makeHtmlFilename(rawName);
+    if (!fileName) return;
 
     try {
-      const created = await driveRequest({
-        action: 'create',
-        name: docName,
-        content: ''
-      });
-
-      const listData = await driveRequest({ action: 'list' });
-      renderFileTree(listData.items || []);
-
-      const items = fileTree.querySelectorAll('.tree-item');
-      for (const item of items) {
-        if (item.textContent.includes(created.name || docName)) {
-          item.click();
-          break;
-        }
-      }
+      const created = await createUniqueFileHandle(localDirectoryHandle, fileName);
+      await writeLocalDocument(created.handle, '<p><br></p>', getCurrentTheme(), created.name);
+      await refreshLocalFileTree();
+      const fileItem = {
+        id: created.name,
+        name: created.name,
+        handle: created.handle
+      };
+      const fileElement = Array.from(fileTree.querySelectorAll('.tree-item'))
+        .find(item => item.dataset.fileId === fileItem.id);
+      if (!fileElement) throw new Error('De nieuwe notitie staat niet in de lokale bestandslijst.');
+      await openFile(fileItem, fileElement);
     } catch (err) {
-      alert('Kon Google Document niet aanmaken in Google Drive: ' + err.message);
+      console.error('Kon de lokale notitie niet aanmaken:', err);
+      alert('Kon de lokale notitie niet aanmaken: ' + err.message);
     }
   });
 
-  // --- 3. AUTOMATISCH OPSLAAN NAAR GOOGLE DRIVE ---
-  async function saveCurrentFile() {
-    if (!currentFile || !isDriveConnected || isLoadingFile) return;
-    const file = currentFile;
-    const currentTitle = file.name.replace(/\.[^/.]+$/, '');
-    const fileContent = file.isDoc
-      ? {
-        theme: {
-          bg: bgPicker.value.toUpperCase(),
-          text: textPicker.value.toUpperCase(),
-          accent: accentPicker.value.toUpperCase(),
-          font: getComputedStyle(document.documentElement).getPropertyValue('--editor-font').trim(),
-          fontSize: currentFontSize
-        },
-        nodes: Array.from(editor.childNodes, serializeNode).filter(Boolean)
+  // Koppel de knop aan de eenmalige kopieerfunctie voor bestaande Drive-notities.
+  btnImportDrive.addEventListener('click', importDriveNotes);
+
+  // Kopieert alles naar een nieuwe lokale submap; bij een fout blijven de al gemaakte kopieën staan.
+  async function importDriveNotes() {
+    if (!localDirectoryHandle) return;
+    if (!confirm('Kopieer alle notities uit de Atelier-Drive-map naar een nieuwe lokale submap? Drive-originelen blijven staan.')) {
+      return;
+    }
+    btnImportDrive.disabled = true;
+    const state = { imported: 0 };
+    let targetName = '';
+    try {
+      const driveData = await driveRequest({ action: 'list' });
+      if (!driveData.items || !driveData.items.length) {
+        saveStatus.textContent = 'Er zijn geen Drive-notities gevonden om te kopiëren.';
+        return;
       }
-      : editor.innerHTML;
-    const request = {
-      action: 'save',
-      id: file.id,
-      title: currentTitle,
-      content: fileContent
+
+      const target = await createUniqueDirectoryHandle(localDirectoryHandle, 'Google Drive import');
+      targetName = target.name;
+      await copyDriveItemsToLocal(driveData.items, target.handle, state);
+      await refreshLocalFileTree();
+      saveStatus.textContent =
+        `${state.imported} Drive-notities gekopieerd naar “${targetName}”. De originelen staan nog in Drive.`;
+    } catch (err) {
+      console.error('Drive-import is mislukt:', err);
+      let message = `Import onderbroken na ${state.imported} notities` +
+        (targetName ? ` in “${targetName}”` : '') + `: ${err.message}`;
+      if (targetName) {
+        try {
+          await refreshLocalFileTree();
+        } catch (refreshError) {
+          console.error('De lokale bestandslijst kon na de import niet worden vernieuwd:', refreshError);
+          message += ` De lokale lijst kon niet worden ververst: ${refreshError.message}`;
+        }
+      }
+      saveStatus.textContent = message;
+      alert(message);
+    } finally {
+      btnImportDrive.disabled = !localDirectoryHandle;
+    }
+  }
+
+  // Koppel de deelknop aan het maken van een losse Google Doc.
+  btnExportDoc.addEventListener('click', exportCurrentFileToGoogleDocs);
+
+  // Slaat eerst de lokale notitie op en maakt daarna een deelbare Google Docs-kopie.
+  async function exportCurrentFileToGoogleDocs() {
+    if (!currentFile) return;
+    btnExportDoc.disabled = true;
+    const file = currentFile;
+    const title = file.name.replace(/\.html$/i, '');
+    // Maak vóór de wachttijd een momentopname, zodat de export dezelfde tekst bevat als bij de klik.
+    const content = {
+      theme: getCurrentTheme(),
+      nodes: Array.from(editor.childNodes, serializeNode).filter(Boolean)
     };
-    const pendingSave = saveQueue.then(() => driveRequest(request));
+    try {
+      if (!await saveCurrentFile()) {
+        throw new Error('De lokale notitie kon niet worden opgeslagen; Google Docs-export is afgebroken.');
+      }
+      const created = await driveRequest({ action: 'create', name: title });
+      await driveRequest({
+        action: 'save',
+        id: created.id,
+        title,
+        content
+      });
+
+      const link = document.createElement('a');
+      link.href = `https://docs.google.com/document/d/${encodeURIComponent(created.id)}/edit`;
+      link.target = '_blank';
+      link.rel = 'noopener';
+      link.textContent = `Google Doc gemaakt — openen`;
+      saveStatus.replaceChildren(link);
+    } catch (err) {
+      console.error('Google Docs-export is mislukt:', err);
+      saveStatus.textContent = `Google Docs-export mislukt: ${err.message}`;
+      alert('Kon geen Google Doc maken: ' + err.message);
+    } finally {
+      btnExportDoc.disabled = !currentFile;
+    }
+  }
+
+  // --- 3. AUTOMATISCH OPSLAAN NAAR DE LOKALE MAP ---
+  // Slaat de editorinhoud op; meerdere verzoeken worden netjes achter elkaar uitgevoerd.
+  async function saveCurrentFile() {
+    if (!currentFile || isLoadingFile) return false;
+    const file = currentFile;
+    const theme = getCurrentTheme();
+    const bodyHtml = editor.innerHTML;
+    const request = () => saveLocalFile(file, bodyHtml, theme, file.name);
+    // De volgende save wacht tot de vorige klaar is, om overschrijven te voorkomen.
+    const pendingSave = saveQueue.then(request);
     saveQueue = pendingSave.catch(() => {});
 
     try {
       await pendingSave;
-      if (currentFile?.id !== file.id) return;
-      saveStatus.textContent = '';
-
-      if (currentTitle && file.isDoc && file.name !== currentTitle) {
-        file.name = currentTitle;
+      if (currentFile?.id === file.id) {
+        saveStatus.textContent = 'Lokaal opgeslagen';
       }
+      return true;
     } catch (err) {
-      console.error('Fout bij opslaan naar Drive:', err);
+      console.error('Fout bij opslaan van notitie:', err);
       const message = err instanceof Error ? err.message : String(err);
+      file.externalConflict = err.name === 'ExternalModificationError';
       if (currentFile?.id === file.id) {
         saveStatus.textContent = `Opslaan mislukt: ${message}`;
       }
+      return false;
     }
   }
 
+  // Zet een HTML-element om naar gewone gegevens die Apps Script kan begrijpen.
+  // Dit wordt alleen gebruikt bij de expliciete Google Docs-export.
   function serializeNode(node) {
     if (node.nodeType === Node.TEXT_NODE) {
       return node.textContent ? { type: 'text', text: node.textContent } : null;
@@ -347,6 +770,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
   }
 
+  // Voegt twee opeenvolgende opsommingen van hetzelfde type samen.
   function mergeAdjacentLists(root) {
     Array.from(root.querySelectorAll('ul, ol')).forEach(list => {
       if (!list.parentNode) return;
@@ -374,6 +798,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+  // Haalt lege regels direct boven of onder een opsomming weg.
   function removeEmptyParagraphsAroundLists(root) {
     const isEmptyParagraph = node => node.nodeType === Node.ELEMENT_NODE &&
       node.tagName === 'P' && !node.textContent.trim() && !node.querySelector('br, img');
@@ -395,6 +820,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+  // Verplaatst opsommingen uit foutieve alinea's en maakt de HTML-structuur weer geldig.
   function normalizeListMarkup(root) {
     Array.from(root.querySelectorAll('p > ul, p > ol')).forEach(list => {
       const paragraph = list.parentElement;
@@ -420,6 +846,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     mergeAdjacentLists(root);
   }
 
+  // Na typen telt Atelier woorden en wacht het even met opslaan tot je pauzeert.
   editor.addEventListener('input', () => {
     updateWordCount();
     clearTimeout(saveTimeout);
@@ -427,6 +854,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   // --- 4. TEKSTOPMAAK, LINKS & TOOLBARS ---
+  // Knoppen met data-command gebruiken de ingebouwde opmaakactie van de browser.
   document.querySelectorAll('[data-command]').forEach(btn => {
     btn.addEventListener('mousedown', (event) => event.preventDefault());
     btn.addEventListener('click', () => {
@@ -434,6 +862,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
+  // Voert bijvoorbeeld vet, cursief of een opsomming uit.
   function runEditorCommand(command) {
     editor.focus();
     document.execCommand(command, false, null);
@@ -441,6 +870,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     saveCurrentFile();
   }
 
+  // Knoppen met data-block veranderen een regel in bijvoorbeeld H1 of H2.
   document.querySelectorAll('[data-block]').forEach(btn => {
     btn.addEventListener('mousedown', (event) => event.preventDefault());
     btn.addEventListener('click', () => {
@@ -449,6 +879,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
+  // Geeft de huidige tekstselectie terug, maar alleen als die binnen de editor staat.
   function getEditorRange() {
     const selection = window.getSelection();
     if (!selection.rangeCount) return null;
@@ -456,11 +887,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     return editor.contains(range.commonAncestorContainer) ? range : null;
   }
 
+  // Geeft alleen een selectie terug als er tekst is gemarkeerd (niet alleen een cursor).
   function getSelectedRange() {
     const range = getEditorRange();
     return range && !range.collapsed ? range : null;
   }
 
+  // Vindt de stukjes tekst die binnen de selectie vallen, ook over meerdere regels.
   function getSelectedTextSegments(range) {
     const segments = [];
     const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
@@ -476,6 +909,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     return segments;
   }
 
+  // Controleert of een selectie een volledige kleurspan omvat.
   function rangeCoversElement(range, element) {
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
     const first = walker.nextNode();
@@ -496,6 +930,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       && range.compareBoundaryPoints(Range.END_TO_END, endPoint) >= 0;
   }
 
+  // Zoekt of tekst al een eigen accent- of tekstkleur heeft.
   function getColorWrapper(node) {
     let element = node.parentElement;
     while (element && editor.contains(element)) {
@@ -509,11 +944,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     return null;
   }
 
+  // Zoekt vanaf een tekstpositie de alinea, kop of lijstregel waar die in staat.
   function getClosestBlock(node) {
     const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : node;
     return element.closest('p, h1, h2, h3, li, div') || editor;
   }
 
+  // Rekent een cursorpositie om naar het aantal tekens vanaf het begin van een blok.
   function getTextOffset(root, container, offset) {
     const range = document.createRange();
     range.selectNodeContents(root);
@@ -521,6 +958,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     return range.toString().length;
   }
 
+  // Zoekt een DOM-positie terug op basis van het aantal tekens vanaf het begin.
   function getTextPoint(root, offset) {
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let remaining = offset;
@@ -532,6 +970,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     return [root, root.childNodes.length];
   }
 
+  // Verandert het geselecteerde tekstblok in een gewone alinea of kop, zonder de selectie kwijt te raken.
   function applyBlockFormat(tagName) {
     const range = getEditorRange();
     if (!range) return;
@@ -545,8 +984,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       supportedBlocks.includes(startBlock.tagName.toLowerCase())) {
       if (startBlock.tagName.toLowerCase() === tag) return;
 
+      // Bewaar waar de selectie begint en eindigt voordat het HTML-element wordt vervangen.
       const startOffset = getTextOffset(startBlock, range.startContainer, range.startOffset);
       const endOffset = getTextOffset(startBlock, range.endContainer, range.endOffset);
+      // Maak het nieuwe blok en neem eventuele bestaande opmaak-attributen over.
       const replacement = document.createElement(tag);
 
       Array.from(startBlock.attributes).forEach(attribute => {
@@ -562,6 +1003,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       startBlock.replaceWith(replacement);
 
+      // Zet de selectie terug op dezelfde tekst na het vervangen van het blok.
       const [startNode, startPosition] = getTextPoint(replacement, startOffset);
       const [endNode, endPosition] = getTextPoint(replacement, endOffset);
       const restoredRange = document.createRange();
@@ -577,6 +1019,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.execCommand('formatBlock', false, tagName);
   }
 
+  // Zet geselecteerde tekst in een span met accentkleur; nogmaals klikken haalt de kleur weg.
   function wrapSelectedText(className) {
     const selection = window.getSelection();
     const range = getSelectedRange();
@@ -590,6 +1033,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       return;
     }
 
+    // Onthoud per tekstdeel welke kleur er al op staat, zodat de knop kan wisselen.
     const colorStates = segments.map(({ node }) => {
       const wrapper = getColorWrapper(node);
       return {
@@ -610,6 +1054,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }));
     const wrappersToUpdate = new Set();
 
+    // Werk achterstevoren zodat wijzigingen aan het HTML de latere posities niet verschuiven.
     segments.forEach((_, reverseIndex) => {
       const index = segments.length - reverseIndex - 1;
       const segment = segments[index];
@@ -617,6 +1062,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (state.wrapper && rangeCoversElement(range, state.wrapper)) {
         wrappersToUpdate.add(state.wrapper);
       } else {
+        // Knip alleen het geselecteerde tekstdeel uit en plaats het in een gekleurde span.
         const segmentRange = document.createRange();
         segmentRange.setStart(segment.node, segment.start);
         segmentRange.setEnd(segment.node, segment.end);
@@ -638,6 +1084,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       span.classList.add(targetClass);
     });
 
+    // Herstel de selectie zodat de gebruiker meteen verder kan typen of opmaken.
     const restoredRange = document.createRange();
     restoredRange.setStart(resultSegments[0].startNode, resultSegments[0].start);
     const lastSegment = resultSegments[resultSegments.length - 1];
@@ -650,6 +1097,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('btn-highlight').addEventListener('mousedown', (event) => {
     event.preventDefault();
   });
+
+  // Zet markering aan of uit voor de geselecteerde tekst.
   function toggleHighlight() {
     const range = getSelectedRange();
     if (!range) {
@@ -679,6 +1128,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
   document.getElementById('btn-highlight').addEventListener('click', toggleHighlight);
 
+  // Zet bekende inline kleuren om naar Atelier-klassen, zodat thema's overal hetzelfde werken.
   function normalizeImportedFormatting(root) {
     const accent = accentPicker.value.toUpperCase();
     const background = bgPicker.value.toUpperCase();
@@ -705,6 +1155,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+  // Verwijdert tijdelijke kleurklassen uit een stuk HTML.
   function removeThemeColorClasses(root) {
     root.querySelectorAll('.text-theme-color, .text-accent, .text-highlight').forEach(span => {
       span.classList.remove('text-theme-color', 'text-accent', 'text-highlight');
@@ -712,6 +1163,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+  // Zet een CSS-kleur om naar #RRGGBB zodat kleuren betrouwbaar vergeleken kunnen worden.
   function normalizeCssColor(value) {
     const hex = value.match(/^#([0-9a-f]{6})$/i);
     if (hex) return `#${hex[1].toUpperCase()}`;
@@ -723,6 +1175,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       : null;
   }
 
+  // De kleurknop kleurt geselecteerde tekst met de ingestelde accentkleur.
   const colorButton = document.getElementById('btn-color');
   colorButton.addEventListener('mousedown', (event) => event.preventDefault());
   colorButton.addEventListener('click', () => wrapSelectedText('text-accent'));
@@ -730,6 +1183,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   editor.addEventListener('click', (e) => {
     if (e.altKey) return;
 
+    // Open een aangeklikte link apart, zodat de editor zelf open blijft.
     const anchor = e.target.closest('a');
     if (anchor && anchor.href) {
       e.preventDefault();
@@ -737,7 +1191,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  // Deze vlag onthoudt dat de gebruiker de bullet-sneltoets heeft ingedrukt.
   let listShortcutPending = false;
+  // Verwerk sneltoetsen voor bullets, koppen, markeren en inspringen.
   editor.addEventListener('keydown', (e) => {
     const isOptionEight = e.altKey && !e.metaKey && !e.ctrlKey &&
       (e.code === 'Digit8' || e.key === '•');
@@ -788,6 +1244,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  // Vervangt de huidige selectie door gewone tekst en verplaatst de cursor erachter.
   function insertTextAtSelection(text) {
     const range = getEditorRange();
     if (!range) return;
@@ -802,6 +1259,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     selection.addRange(range);
   }
 
+  // Zet de tijdelijke bullet "• " om naar een echte HTML-opsomming.
   function startListFromBulletShortcut() {
     const range = getEditorRange();
     if (!range || !range.collapsed) return false;
@@ -832,6 +1290,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // --- 5. VORMGEVING, KLEUREN & CUSTOM SFEREN ---
+  // Maakt een kleurcode geldig en zet korte kleurcodes om naar de lange vorm.
   function normalizeHex(value) {
     let hex = value.trim();
     if (!hex.startsWith('#')) hex = '#' + hex;
@@ -839,6 +1298,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     return /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex.toUpperCase() : null;
   }
 
+  // Past de achtergrond op de pagina aan en bewaart de kleur in de browser.
   function updateBgColor(color, updateInput = true) {
     document.documentElement.style.setProperty('--bg-color', color);
     bgPicker.value = color;
@@ -851,6 +1311,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
+  // Past de standaardtekstkleuren aan en onthoudt de keuze.
   function updateTextColor(color, updateInput = true) {
     document.documentElement.style.setProperty('--text-color', color);
     textPicker.value = color;
@@ -858,6 +1319,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     localStorage.setItem('atelier_text', color);
   }
 
+  // Past de accentkleur aan en onthoudt de keuze.
   function updateAccentColor(color, updateInput = true) {
     document.documentElement.style.setProperty('--accent-color', color);
     accentPicker.value = color;
@@ -865,6 +1327,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     localStorage.setItem('atelier_accent', color);
   }
 
+  // Verandert tekstgrootte; geselecteerde tekst krijgt een eigen grootte, anders de hele editor.
   function updateFontSize(sizePx, save = true) {
     sizePx = Math.max(8, Math.min(72, Math.round(sizePx)));
     const changedSelection = applyFontSizeToSelection(sizePx);
@@ -881,14 +1344,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
+  // Past de grootte toe op de selectie of op de regel waar de cursor staat.
   function applyFontSizeToSelection(sizePx) {
     const range = getEditorRange();
     if (!range) return false;
 
+    // Een "collapsed" selectie betekent dat er alleen een cursor staat, zonder gemarkeerde tekst.
     if (range.collapsed) {
       const block = getClosestBlock(range.startContainer);
       if (block === editor) return false;
 
+      // Onthoud de cursorpositie, want het omwikkelen van tekst verandert de HTML-structuur.
       const caretOffset = getTextOffset(block, range.startContainer, range.startOffset);
       const blockRange = document.createRange();
       blockRange.selectNodeContents(block);
@@ -911,6 +1377,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       return true;
     }
 
+    // Bij een selectie over meerdere regels behandelen we elk geraakt tekstblok apart.
     const selector = 'p, h1, h2, h3, li, div';
     let blocks = Array.from(editor.querySelectorAll(selector)).filter(block =>
       !block.querySelector(selector) && range.intersectsNode(block)
@@ -940,6 +1407,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!segments.length) return false;
 
     const wrappers = [];
+    // Verwerk segmenten vanaf het einde zodat eerdere posities niet opschuiven.
     segments.slice().reverse().forEach(segment => {
       const span = document.createElement('span');
       span.style.fontSize = `${sizePx}px`;
@@ -958,6 +1426,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     return true;
   }
 
+  // Bepaalt de grootte op de plek van de cursor voor het getal tussen de plus- en minknop.
   function getCurrentFontSize() {
     const range = getEditorRange();
     if (!range) return currentFontSize;
@@ -968,14 +1437,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     return Number.isFinite(size) ? Math.round(size) : currentFontSize;
   }
 
+  // Werkt het zichtbare tekstgroottegetal bij.
   function updateFontSizeDisplay() {
     fontSizeDisplay.textContent = `${getCurrentFontSize()}px`;
   }
 
+  // Houd het getal bij wanneer de cursor of tekstselectie verandert.
+  // Houd de tekstgrootte bij als de selectie of cursor verplaatst wordt.
   document.addEventListener('selectionchange', updateFontSizeDisplay);
   fontSizeDec.addEventListener('mousedown', event => event.preventDefault());
   fontSizeInc.addEventListener('mousedown', event => event.preventDefault());
 
+  // Kleurkiezers passen de kleur direct toe en plannen daarna een lokale opslag.
   bgPicker.addEventListener('input', (e) => {
     updateBgColor(e.target.value.toUpperCase());
     scheduleSaveCurrentFile();
@@ -989,6 +1462,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     scheduleSaveCurrentFile();
   });
 
+  // Deze invoervelden laten ook toe om een kleurcode zelf te typen.
   bgHex.addEventListener('input', (e) => {
     const hex = normalizeHex(e.target.value);
     if (hex) {
@@ -1022,9 +1496,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     accentHex.value = normalizeHex(e.target.value) || accentPicker.value.toUpperCase();
   });
 
+  // De plus- en minknoppen veranderen de grootte met één pixel.
   fontSizeDec.addEventListener('click', () => updateFontSize(getCurrentFontSize() - 1, true));
   fontSizeInc.addEventListener('click', () => updateFontSize(getCurrentFontSize() + 1, true));
 
+  // Leest eerder opgeslagen kleurensferen; bij beschadigde browserdata begint Atelier leeg.
   function getCustomThemes() {
     try {
       return JSON.parse(localStorage.getItem('atelier_custom_themes')) || [];
@@ -1033,6 +1509,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
+  // Toont de opgeslagen sferen als knoppen en geeft elke sfeer een verwijderknop.
   function renderCustomThemes() {
     customPresetsContainer.innerHTML = '';
     const themes = getCustomThemes();
@@ -1051,9 +1528,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       btn.className = 'custom-theme-btn';
       btn.style.backgroundColor = theme.bg;
       btn.style.color = theme.text;
+      // De knop laat in het klein zien hoe de kleurencombinatie eruitziet.
       btn.innerHTML = `<span>Hallo</span><span class="theme-accent-dot" style="background-color: ${theme.accent};"></span>`;
       btn.title = `Achtergrond: ${theme.bg}, Tekst: ${theme.text}, Accent: ${theme.accent}`;
 
+      // Klik op een sfeer om de bijbehorende kleuren toe te passen.
       btn.addEventListener('click', () => {
         updateBgColor(theme.bg);
         updateTextColor(theme.text);
@@ -1065,6 +1544,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       delBtn.className = 'delete-theme';
       delBtn.textContent = '×';
       delBtn.title = 'Verwijder sfeer';
+      // Voorkom dat verwijderen ook de sfeerknop activeert.
       delBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         themes.splice(index, 1);
@@ -1078,6 +1558,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+  // Bewaart de huidige achtergrond-, tekst- en accentkleur als nieuwe sfeer.
   btnSaveTheme.addEventListener('click', () => {
     const themes = getCustomThemes();
     const newTheme = {
@@ -1093,15 +1574,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
+  // Teken de bestaande sferen zodra de pagina klaar is.
   renderCustomThemes();
 
   // --- LETTERTYPE SELECTIE ---
+  // Zoek de onderdelen van de lettertypelijst op.
   const fontDropdown = document.getElementById('font-dropdown');
   const fontTrigger = fontDropdown.querySelector('.custom-select-trigger');
   const fontTriggerText = document.getElementById('selected-font-name');
   const fontOptions = fontDropdown.querySelectorAll('.custom-option');
   let fontBeforeOpen = '';
 
+  // Open of sluit de lijst; onthoud eerst het huidige lettertype voor de voorbeeldweergave.
   fontTrigger.addEventListener('click', (e) => {
     e.stopPropagation();
     if (!fontDropdown.classList.contains('open')) {
@@ -1110,10 +1594,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     fontDropdown.classList.toggle('open');
   });
 
+  // Een klik ergens anders op de pagina sluit de lijst.
   window.addEventListener('click', () => {
     fontDropdown.classList.remove('open');
   });
 
+  // Elke optie toont tijdelijk een voorbeeld en kan definitief gekozen worden.
+  // De muisbeweging toont een voorbeeld; klikken kiest het lettertype definitief.
   fontOptions.forEach(option => {
     const fontValue = option.getAttribute('data-value');
 
@@ -1145,6 +1632,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
+  // Zet het gekozen lettertype in de editor en markeert de juiste optie in de lijst.
   function setEditorFont(fontValue) {
     document.documentElement.style.setProperty('--editor-font', fontValue);
     fontOptions.forEach(opt => {
@@ -1155,11 +1643,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     fontBeforeOpen = fontValue;
   }
 
+  // Stelt autosave 0,6 seconde uit zodat niet bij elke toetsaanslag een bestand wordt geschreven.
+  // Annuleert een eerdere timer en plant één nieuwe autosave.
   function scheduleSaveCurrentFile() {
     clearTimeout(saveTimeout);
     saveTimeout = setTimeout(saveCurrentFile, 600);
   }
 
+  // Herstelt persoonlijke kleuren en lettertype die in deze browser zijn bewaard.
+  // Herstelt persoonlijke instellingen die niet bij één specifieke notitie horen.
   function loadSavedPreferences() {
     if (localStorage.getItem('atelier_bg')) updateBgColor(localStorage.getItem('atelier_bg'));
     if (localStorage.getItem('atelier_text')) updateTextColor(localStorage.getItem('atelier_text'));
@@ -1181,6 +1673,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
   loadSavedPreferences();
 
+  // Telt woorden in de editor en kiest de juiste enkelvoud/meervoudtekst.
   function updateWordCount() {
     const text = editor.innerText.trim();
     const words = text ? text.split(/\s+/).length : 0;

@@ -32,7 +32,7 @@
         <div class="sidebar-header">
             <h2 class="app-title">Atelier</h2>
             <div class="sidebar-header-actions">
-                <button type="button" id="btn-open-folder" class="folder-btn" title="Koppel lokale map">Open
+                <button type="button" id="btn-open-folder" class="folder-btn" title="Kies een lokale map">Kies
                     map</button>
                 <button type="button" id="btn-collapse-left" class="collapse-btn" title="Minimaliseer menu">◀</button>
             </div>
@@ -43,12 +43,18 @@
 
         <div class="folder-container" id="file-tree">
             <div class="empty-folder-state">
-                <p>Geen map gekoppeld.</p>
+                <p>Kies een lokale map om je notities te openen.</p>
             </div>
         </div>
 
         <div class="file-sidebar-footer">
-            <button type="button" id="btn-new-file" class="secondary-btn" disabled>+ Nieuwe Notitie</button>
+            <button type="button" id="btn-new-file" class="secondary-btn" disabled>+ Nieuwe notitie</button>
+            <button type="button" id="btn-import-drive" class="secondary-btn" disabled>
+                Kopieer notities uit Drive
+            </button>
+            <button type="button" id="btn-export-doc" class="secondary-btn" title="Maak een aparte Google Doc om te delen" disabled>
+                Maak Google Doc om te delen
+            </button>
         </div>
     </aside>
 
@@ -61,7 +67,7 @@
         </nav>
         <div class="canvas-container">
             <div id="editor" contenteditable="false"
-                data-placeholder="Koppel links een map en kies of maak een notitie om te beginnen..."></div>
+                data-placeholder="Kies links een lokale map en open of maak een notitie..."></div>
         </div>
         <div class="status-bar">
             <span id="word-count">0 woorden</span>

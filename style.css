@@ -201,8 +201,16 @@ body {
 }
 
 .file-sidebar-footer {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
     padding-top: 12px;
     border-top: 1px solid color-mix(in srgb, var(--text-color) 12%, transparent);
+}
+
+.file-sidebar-footer .secondary-btn {
+    flex: none;
+    width: 100%;
 }
 
 .canvas-workspace {
@@ -220,13 +228,6 @@ body {
     width: 100%;
     margin: 0 auto;
     flex: 1;
-}
-
-.title-header-wrapper {
-    display: flex;
-    align-items: center;
-    gap: 16px;
-    margin-bottom: 20px;
 }
 
 #editor {
@@ -406,7 +407,6 @@ body {
 .control-sidebar.collapsed .control-sidebar-header h3,
 .control-sidebar.collapsed .control-section,
 .control-sidebar.collapsed .control-divider,
-.control-sidebar.collapsed .control-sidebar-footer,
 .control-sidebar.collapsed>.control-group,
 .control-sidebar.collapsed #btn-collapse-right {
     display: none;
@@ -662,12 +662,6 @@ input[type="color"]::-webkit-color-swatch {
     gap: 4px;
 }
 
-.action-row {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-}
-
 button {
     background: color-mix(in srgb, var(--text-color) 4%, transparent);
     border: 1px solid color-mix(in srgb, var(--text-color) 8%, transparent);
@@ -700,26 +694,6 @@ button:active {
     height: 1px;
     background: color-mix(in srgb, var(--text-color) 12%, transparent);
     margin: 4px 0;
-}
-
-.control-sidebar-footer {
-    margin-top: auto;
-    padding-top: 12px;
-    border-top: 1px solid color-mix(in srgb, var(--text-color) 12%, transparent);
-}
-
-button.primary-btn {
-    background: var(--text-color);
-    color: var(--bg-color);
-    border: none;
-    width: 100%;
-    padding: 9px;
-    border-radius: 8px;
-    font-weight: 500;
-}
-
-button.primary-btn:hover {
-    opacity: 0.85;
 }
 
 .text-highlight {
