@@ -13,13 +13,17 @@ document.addEventListener('DOMContentLoaded', async () => {
   // IndexedDB bewaart alleen de koppeling naar de gekozen map, niet de notitietekst.
   const LOCAL_DB_NAME = 'atelier-local-files';
   const LOCAL_DB_STORE = 'settings';
+
   // `let` is een waarde die later kan veranderen; `null` betekent hier: nog niets gekozen.
   let localDirectoryHandle = null;
   let currentFile = null;
+  let draggedFile = null;
   let saveTimeout = null;
+
   // Deze wachtrij voert autosaves één voor één uit zodat ze elkaar niet overschrijven.
   let saveQueue = Promise.resolve();
   let isLoadingFile = false;
+
   // Dit nummer zorgt dat een trage oude open-actie een nieuwere niet terugdraait.
   let openRequestSequence = 0;
 
@@ -113,6 +117,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   async function driveRequest(params) {
     const url = new URL(DRIVE_SCRIPT_URL);
     url.searchParams.set('token', DRIVE_API_TOKEN);
+
     // Opslaan van de Google Doc stuurt de gegevens in de berichtinhoud; andere acties gebruiken de URL.
     const isSave = params.action === 'save';
     const options = {};
@@ -162,6 +167,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Verwijdert actieve of onveilige HTML uit een notitie voordat die in de editor wordt geopend.
   function sanitizeNoteHtml(html) {
     const parsed = new DOMParser().parseFromString(String(html || ''), 'text/html');
+
     // Verwijder elementen die scripts kunnen uitvoeren of inhoud buiten de notitie kunnen laden.
     parsed.body.querySelectorAll('script, style, iframe, object, embed, form, svg, math, video, audio')
       .forEach(element => element.remove());
@@ -169,6 +175,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       Array.from(element.attributes).forEach(attribute => {
         const name = attribute.name.toLowerCase();
         const value = attribute.value.trim();
+
         // Verwijder gebeurteniscode en attributen die verborgen bronnen kunnen laden.
         if (name.startsWith('on') || ['srcdoc', 'srcset', 'background'].includes(name)) {
           element.removeAttribute(attribute.name);
@@ -314,10 +321,89 @@ img { max-width: 100%; height: auto; }
     file.externalConflict = false;
   }
 
+  // Verplaatst een HTML-bestand door het eerst veilig te kopiëren en daarna de oude versie te verwijderen.
+  async function moveLocalFile(fileItem, targetDirectoryHandle, targetPath) {
+    if (fileItem.parentPath === targetPath) return;
+
+    const isCurrentFile = currentFile?.id === fileItem.id;
+    if (isCurrentFile) {
+      clearTimeout(saveTimeout);
+      saveTimeout = null;
+      if (!await saveCurrentFile()) {
+        throw new Error('De geopende notitie kon niet veilig worden opgeslagen; de verplaatsing is afgebroken.');
+      }
+    }
+
+    const sourceFile = await fileItem.handle.getFile();
+    const destination = await createUniqueFileHandle(targetDirectoryHandle, fileItem.name);
+    let writable;
+
+    try {
+      writable = await destination.handle.createWritable();
+      await writable.write(await sourceFile.text());
+      await writable.close();
+    } catch (error) {
+      if (writable) {
+        try {
+          await writable.abort();
+        } catch (abortError) {
+          console.error('De tijdelijke kopie kon niet worden opgeruimd:', abortError);
+        }
+      }
+      try {
+        await targetDirectoryHandle.removeEntry(destination.name);
+      } catch (cleanupError) {
+        if (cleanupError.name !== 'NotFoundError') {
+          console.error('De mislukte kopie kon niet worden verwijderd:', cleanupError);
+        }
+      }
+      throw error;
+    }
+
+    const movedFile = await destination.handle.getFile();
+    try {
+      await fileItem.parentHandle.removeEntry(fileItem.name);
+    } catch (error) {
+      try {
+        await targetDirectoryHandle.removeEntry(destination.name);
+      } catch (cleanupError) {
+        console.error('De bron bleef staan en de extra kopie kon niet worden verwijderd:', cleanupError);
+        throw new Error(
+          `De notitie staat nu ook in “${targetPath || 'de hoofdmap'}”; de oude versie kon niet worden verwijderd.`
+        );
+      }
+      throw new Error(`De notitie kon niet uit de oude map worden verwijderd: ${error.message}`);
+    }
+
+    const newId = `${targetPath}${destination.name}`;
+    if (isCurrentFile) {
+      currentFile.id = newId;
+      currentFile.name = destination.name;
+      currentFile.handle = destination.handle;
+      currentFile.lastModified = movedFile.lastModified;
+      currentFile.size = movedFile.size;
+    }
+
+    await refreshLocalFileTree();
+    const targetFolder = Array.from(fileTree.querySelectorAll('.tree-folder'))
+      .find(folder => folder.dataset.folderPath === targetPath);
+    if (targetFolder) {
+      targetFolder.classList.remove('collapsed');
+      const toggle = targetFolder.querySelector('.folder-toggle');
+      toggle?.setAttribute('aria-expanded', 'true');
+      toggle?.setAttribute('aria-label', `Vouw map ${targetFolder.querySelector('.folder-name').textContent} dicht`);
+    }
+    saveStatus.textContent = `Notitie verplaatst naar “${targetPath || 'de hoofdmap'}”.`;
+  }
+
   // Ververs de lijst links zodat nieuwe of gekopieerde bestanden meteen zichtbaar zijn.
   async function refreshLocalFileTree() {
     if (!localDirectoryHandle) return;
     renderFileTree(await collectLocalFiles(localDirectoryHandle));
+    if (currentFile) {
+      const activeFile = fileTree.querySelector(`[data-file-id="${CSS.escape(currentFile.id)}"]`);
+      activeFile?.classList.add('active');
+    }
   }
 
   // Zet een Drive-document om naar HTML die in een lokaal .html-bestand kan worden opgeslagen.
@@ -411,13 +497,20 @@ img { max-width: 100%; height: auto; }
       if (name.startsWith('.')) continue;
       if (handle.kind === 'directory') {
         const children = await collectLocalFiles(handle, `${parentPath}${name}/`);
-        if (children.length) {
-          items.push({ kind: 'directory', name, children });
-        }
+        items.push({
+          kind: 'directory',
+          id: `${parentPath}${name}/`,
+          path: `${parentPath}${name}/`,
+          name,
+          handle,
+          children
+        });
       } else if (name.toLowerCase().endsWith('.html')) {
         items.push({
           kind: 'file',
           id: `${parentPath}${name}`,
+          parentPath,
+          parentHandle: directoryHandle,
           name,
           handle
         });
@@ -489,6 +582,9 @@ img { max-width: 100%; height: auto; }
 
   // Vult de linkerzijbalk met de map- en bestandsnamen.
   function renderFileTree(items) {
+    const collapsedFolders = new Set(
+      Array.from(fileTree.querySelectorAll('.tree-folder.collapsed'), folder => folder.dataset.folderPath)
+    );
     fileTree.innerHTML = '';
     if (!items.length) {
       const emptyState = document.createElement('div');
@@ -497,12 +593,39 @@ img { max-width: 100%; height: auto; }
       fileTree.appendChild(emptyState);
       return;
     }
-    const treeFrag = buildTree(items);
+    folderContentSequence = 0;
+    const treeFrag = buildTree(items, collapsedFolders);
     fileTree.appendChild(treeFrag);
   }
 
+  // Geeft elke uitklapbare mapinhoud een eigen ID voor toegankelijkheidslabels.
+  let folderContentSequence = 0;
+
+  // Heroicons-paden (MIT, Tailwind Labs); inline zodat Atelier geen extra iconbibliotheek laadt.
+  function createTreeIcon(type) {
+    const paths = {
+      folder: 'M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z',
+      document: 'M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z',
+      chevron: 'm19.5 8.25-7.5 7.5-7.5-7.5'
+    };
+    const namespace = 'http://www.w3.org/2000/svg';
+    const icon = document.createElementNS(namespace, 'svg');
+    const path = document.createElementNS(namespace, 'path');
+    icon.setAttribute('viewBox', '0 0 24 24');
+    icon.setAttribute('fill', 'none');
+    icon.setAttribute('stroke', 'currentColor');
+    icon.setAttribute('stroke-width', '1.5');
+    icon.setAttribute('stroke-linecap', 'round');
+    icon.setAttribute('stroke-linejoin', 'round');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.classList.add('tree-icon', `tree-icon-${type}`);
+    path.setAttribute('d', paths[type]);
+    icon.appendChild(path);
+    return icon;
+  }
+
   // Maakt klikbare elementen voor mappen en notities, ook voor geneste submappen.
-  function buildTree(items) {
+  function buildTree(items, collapsedFolders = new Set()) {
     const container = document.createElement('div');
     container.className = 'folder-contents';
 
@@ -510,21 +633,94 @@ img { max-width: 100%; height: auto; }
       if (item.kind === 'directory') {
         const folderDiv = document.createElement('div');
         folderDiv.className = 'tree-item tree-folder';
+        folderDiv.dataset.folderPath = item.path;
+        const isCollapsed = collapsedFolders.has(item.path);
+        folderDiv.classList.toggle('collapsed', isCollapsed);
 
-        const folderName = document.createElement('div');
+        const folderRow = document.createElement('div');
+        folderRow.className = 'folder-row';
+
+        const folderToggle = document.createElement('button');
+        folderToggle.type = 'button';
+        folderToggle.className = 'folder-toggle';
+        folderToggle.setAttribute('aria-expanded', String(!isCollapsed));
+        folderToggle.setAttribute('aria-label', `${isCollapsed ? 'Open' : 'Vouw'} map ${item.name}`);
+        const folderContentsId = `folder-contents-${++folderContentSequence}`;
+        folderToggle.setAttribute('aria-controls', folderContentsId);
+        folderToggle.appendChild(createTreeIcon('chevron'));
+
+        const folderIcon = createTreeIcon('folder');
+        folderIcon.classList.add('folder-icon');
+        const folderName = document.createElement('span');
         folderName.className = 'folder-name';
         folderName.textContent = item.name;
-        folderDiv.appendChild(folderName);
+        folderRow.append(folderToggle, folderIcon, folderName);
 
-        const subContainer = buildTree(item.children || []);
-        folderDiv.appendChild(subContainer);
+        const subContainer = buildTree(item.children || [], collapsedFolders);
+        subContainer.id = folderContentsId;
+        folderDiv.append(folderRow, subContainer);
+
+        const toggleFolder = () => {
+          const expanded = folderDiv.classList.toggle('collapsed') === false;
+          folderToggle.setAttribute('aria-expanded', String(expanded));
+          folderToggle.setAttribute('aria-label', `${expanded ? 'Vouw' : 'Open'} map ${item.name}`);
+        };
+        folderRow.addEventListener('click', toggleFolder);
+        folderToggle.addEventListener('click', event => {
+          event.stopPropagation();
+          toggleFolder();
+        });
+
+        // De mapregel is een doel waar een gesleepte notitie naartoe kan.
+        folderRow.addEventListener('dragover', event => {
+          if (!draggedFile || draggedFile.parentPath === item.path) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'move';
+          folderDiv.classList.add('drop-target');
+        });
+        folderRow.addEventListener('dragleave', event => {
+          if (!folderRow.contains(event.relatedTarget)) folderDiv.classList.remove('drop-target');
+        });
+        folderRow.addEventListener('drop', async event => {
+          event.preventDefault();
+          folderDiv.classList.remove('drop-target');
+          const fileToMove = draggedFile;
+          if (!fileToMove || fileToMove.parentPath === item.path) return;
+
+          try {
+            await moveLocalFile(fileToMove, item.handle, item.path);
+          } catch (error) {
+            console.error('Kon de notitie niet verplaatsen:', error);
+            alert('Kon de notitie niet verplaatsen: ' + error.message);
+          }
+        });
+
         container.appendChild(folderDiv);
       } else if (item.kind === 'file') {
         const fileDiv = document.createElement('div');
         fileDiv.className = 'tree-item';
         fileDiv.dataset.fileId = item.id;
-        fileDiv.textContent = item.name;
+        fileDiv.draggable = true;
+        fileDiv.title = item.name;
+        const fileIcon = createTreeIcon('document');
+        fileIcon.classList.add('document-icon');
+        const fileName = document.createElement('span');
+        fileName.className = 'file-name';
+        fileName.textContent = item.name.replace(/\.html$/i, '');
+        fileDiv.append(fileIcon, fileName);
+        fileDiv.addEventListener('dragstart', event => {
+          draggedFile = item;
+          fileDiv.classList.add('dragging');
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('text/plain', item.id);
+        });
+        fileDiv.addEventListener('dragend', () => {
+          draggedFile = null;
+          fileDiv.classList.remove('dragging');
+          fileTree.querySelectorAll('.drop-target').forEach(folder => folder.classList.remove('drop-target'));
+        });
         fileDiv.addEventListener('click', () => {
+
           // Open de gekozen notitie en verberg het menu op kleine schermen.
           openFile(item, fileDiv);
           if (mobileQuery.matches) closeMobileSidebars();
@@ -551,6 +747,7 @@ img { max-width: 100%; height: auto; }
 
   // Slaat de huidige notitie op en opent daarna het gekozen lokale bestand.
   async function openFile(fileItem, element) {
+
     // Elke open-actie krijgt een volgnummer om snelle opeenvolgende klikken goed af te handelen.
     const requestSequence = ++openRequestSequence;
     clearTimeout(saveTimeout);
@@ -732,7 +929,7 @@ img { max-width: 100%; height: auto; }
     const request = () => saveLocalFile(file, bodyHtml, theme, file.name);
     // De volgende save wacht tot de vorige klaar is, om overschrijven te voorkomen.
     const pendingSave = saveQueue.then(request);
-    saveQueue = pendingSave.catch(() => {});
+    saveQueue = pendingSave.catch(() => { });
 
     try {
       await pendingSave;

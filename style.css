@@ -181,11 +181,67 @@ body {
     padding: 0;
 }
 
-.folder-name {
+.folder-row {
     display: flex;
     align-items: center;
-    gap: 6px;
-    padding: 6px 8px;
+    gap: 5px;
+    min-height: 30px;
+    padding: 5px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background-color 0.15s, outline-color 0.15s;
+}
+
+.folder-row:hover {
+    background: color-mix(in srgb, var(--text-color) 6%, transparent);
+}
+
+.tree-folder.drop-target > .folder-row {
+    background: color-mix(in srgb, var(--accent-color) 14%, transparent);
+    outline: 1px dashed var(--accent-color);
+    outline-offset: -1px;
+}
+
+.folder-toggle {
+    width: 18px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    flex-shrink: 0;
+}
+
+.folder-toggle:hover {
+    background: color-mix(in srgb, var(--text-color) 10%, transparent);
+}
+
+.tree-icon {
+    display: block;
+    width: 16px;
+    height: 16px;
+    flex-shrink: 0;
+}
+
+.tree-icon-chevron {
+    width: 14px;
+    height: 14px;
+    transition: transform 0.15s ease;
+}
+
+.tree-folder.collapsed > .folder-row .tree-icon-chevron {
+    transform: rotate(180deg);
+}
+
+.tree-folder.collapsed > .folder-contents {
+    display: none;
+}
+
+.folder-icon {
+    opacity: 0.75;
+}
+
+.folder-name {
     font-weight: 600;
     opacity: 0.75;
     font-size: 11px;
@@ -198,6 +254,19 @@ body {
     display: flex;
     flex-direction: column;
     gap: 2px;
+}
+
+.file-name {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.document-icon {
+    opacity: 0.7;
+}
+
+.tree-item.dragging {
+    opacity: 0.4;
 }
 
 .file-sidebar-footer {
