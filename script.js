@@ -80,6 +80,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const mobileBackdrop = document.getElementById('mobile-backdrop');
   const btnMobileFiles = document.getElementById('btn-mobile-files');
   const btnMobileFormat = document.getElementById('btn-mobile-format');
+  const btnFocus = document.getElementById('btn-focus');
   const mobileQuery = window.matchMedia('(max-width: 860px)');
 
   // Sluit beide mobiele menu's en zet hun toegankelijkheidsstatus terug.
@@ -186,6 +187,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   btnMobileFiles.addEventListener('click', () => toggleMobileSidebar(leftSidebar, btnMobileFiles));
   btnMobileFormat.addEventListener('click', () => toggleMobileSidebar(rightSidebar, btnMobileFormat));
   mobileBackdrop.addEventListener('click', closeMobileSidebars);
+  btnFocus.addEventListener('click', () => {
+    if (mobileQuery.matches) {
+      closeMobileSidebars();
+    } else {
+      leftSidebar.classList.add('collapsed');
+      rightSidebar.classList.add('collapsed');
+    }
+    if (editor.isContentEditable) editor.focus();
+  });
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       closeMobileSidebars();

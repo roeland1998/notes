@@ -13,6 +13,26 @@
     display: none;
 }
 
+.focus-btn {
+    position: fixed;
+    right: 24px;
+    bottom: 20px;
+    z-index: 320;
+    padding: 6px 12px;
+    border: 1px solid color-mix(in srgb, var(--text-color) 50%, transparent);
+    border-radius: 999px;
+    background: var(--bg-color);
+    color: var(--text-color);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    transition: opacity 0.2s ease, background-color 0.35s ease, color 0.35s ease;
+}
+
+.focus-btn:hover {
+    opacity: 0.75;
+}
+
 * {
     box-sizing: border-box;
     margin: 0;
@@ -1074,5 +1094,10 @@ button:active {
     .control-sidebar {
         gap: 12px;
         padding: 14px;
+    }
+
+    .focus-btn {
+        right: 16px;
+        bottom: 16px;
     }
 }
