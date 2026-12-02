@@ -83,6 +83,24 @@ document.addEventListener('DOMContentLoaded', async () => {
   const btnFocus = document.getElementById('btn-focus');
   const mobileQuery = window.matchMedia('(max-width: 860px)');
 
+  function setFocusMode(isActive) {
+    document.body.classList.toggle('focus-mode', isActive);
+    btnFocus.textContent = isActive ? 'Ⅱ' : '▶';
+    btnFocus.setAttribute('aria-label', isActive ? 'Focusmodus beëindigen' : 'Focusmodus starten');
+    btnFocus.setAttribute('title', isActive ? 'Focusmodus beëindigen' : 'Focusmodus starten');
+    btnFocus.setAttribute('aria-pressed', String(isActive));
+
+    if (mobileQuery.matches) {
+      closeMobileSidebars();
+      document.body.classList.remove('right-sidebar-collapsed');
+    } else {
+      leftSidebar.classList.toggle('collapsed', isActive);
+      rightSidebar.classList.toggle('collapsed', isActive);
+      document.body.classList.toggle('right-sidebar-collapsed', isActive);
+    }
+    if (isActive && editor.isContentEditable) editor.focus();
+  }
+
   // Sluit beide mobiele menu's en zet hun toegankelijkheidsstatus terug.
   function closeMobileSidebars() {
     leftSidebar.classList.remove('mobile-open');
@@ -187,15 +205,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   btnMobileFiles.addEventListener('click', () => toggleMobileSidebar(leftSidebar, btnMobileFiles));
   btnMobileFormat.addEventListener('click', () => toggleMobileSidebar(rightSidebar, btnMobileFormat));
   mobileBackdrop.addEventListener('click', closeMobileSidebars);
-  btnFocus.addEventListener('click', () => {
-    if (mobileQuery.matches) {
-      closeMobileSidebars();
-    } else {
-      leftSidebar.classList.add('collapsed');
-      rightSidebar.classList.add('collapsed');
-    }
-    if (editor.isContentEditable) editor.focus();
-  });
+  btnFocus.addEventListener('click', () => setFocusMode(!document.body.classList.contains('focus-mode')));
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
       closeMobileSidebars();
@@ -203,10 +213,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
   mobileQuery.addEventListener('change', () => {
+    setFocusMode(false);
     closeMobileSidebars();
     if (mobileQuery.matches) {
       leftSidebar.classList.remove('collapsed');
       rightSidebar.classList.remove('collapsed');
+      document.body.classList.remove('right-sidebar-collapsed');
     }
   });
 
@@ -218,9 +230,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   btnExpandLeft.addEventListener('click', () => leftSidebar.classList.remove('collapsed'));
   btnCollapseRight.addEventListener('click', () => {
     if (mobileQuery.matches) closeMobileSidebars();
-    else rightSidebar.classList.add('collapsed');
+    else {
+      rightSidebar.classList.add('collapsed');
+      document.body.classList.add('right-sidebar-collapsed');
+    }
   });
-  btnExpandRight.addEventListener('click', () => rightSidebar.classList.remove('collapsed'));
+  btnExpandRight.addEventListener('click', () => {
+    rightSidebar.classList.remove('collapsed');
+    document.body.classList.remove('right-sidebar-collapsed');
+  });
 
   // --- 1. LOKALE BESTANDEN EN GOOGLE DOCS-EXPORT ---
   // Stuurt alleen de expliciete Google Docs-export naar Apps Script.
