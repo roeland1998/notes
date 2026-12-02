@@ -47,11 +47,24 @@
             </div>
         </div>
 
+        <div id="file-context-menu" class="file-context-menu" role="menu" aria-label="Bestandsacties" hidden>
+            <button type="button" id="context-new-file" role="menuitem">+ Nieuwe notitie</button>
+            <button type="button" id="context-new-folder" role="menuitem">+ Nieuwe map</button>
+            <button type="button" id="context-folder-color" role="menuitem" hidden>Mapkleur aanpassen</button>
+            <div id="context-folder-color-controls" class="folder-color-controls" hidden>
+                <label for="context-folder-color-hex">Mapkleur (HEX)</label>
+                <div class="color-input-wrapper">
+                    <input type="color" id="context-folder-color-picker" value="#874800">
+                    <input type="text" id="context-folder-color-hex" class="hex-input" value="#874800"
+                        maxlength="7" spellcheck="false">
+                </div>
+                <button type="button" id="context-folder-color-reset">Standaardkleur</button>
+            </div>
+        </div>
+
         <div class="file-sidebar-footer">
             <button type="button" id="btn-new-file" class="secondary-btn" disabled>+ Nieuwe notitie</button>
-            <button type="button" id="btn-import-drive" class="secondary-btn" disabled>
-                Kopieer notities uit Drive
-            </button>
+            <button type="button" id="btn-new-folder" class="secondary-btn" disabled>+ Nieuwe map</button>
             <button type="button" id="btn-export-doc" class="secondary-btn" title="Maak een aparte Google Doc om te delen" disabled>
                 Maak Google Doc om te delen
             </button>
