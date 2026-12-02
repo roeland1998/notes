@@ -343,6 +343,112 @@ body {
     width: 100%;
 }
 
+.app-dialog-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 1400;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    background: rgba(0, 0, 0, 0.34);
+    backdrop-filter: blur(3px);
+}
+
+.app-dialog-backdrop[hidden] {
+    display: none;
+}
+
+.app-dialog {
+    width: min(420px, 100%);
+    padding: 22px;
+    border: 1px solid color-mix(in srgb, var(--text-color) 18%, transparent);
+    border-radius: 10px;
+    background: var(--bg-color);
+    color: var(--text-color);
+    box-shadow: 0 8px 24px color-mix(in srgb, #000 24%, transparent);
+}
+
+.app-dialog h2 {
+    margin-bottom: 8px;
+    font-size: 18px;
+    font-weight: 600;
+}
+
+.app-dialog > p {
+    margin-bottom: 14px;
+    font-size: 12px;
+    line-height: 1.5;
+    opacity: 0.75;
+}
+
+.app-dialog > label {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.app-dialog-input {
+    width: 100%;
+    min-height: 40px;
+    padding: 9px 11px;
+    border: 1px solid color-mix(in srgb, var(--text-color) 22%, transparent);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--text-color) 5%, transparent);
+    color: inherit;
+    font: inherit;
+    font-size: 13px;
+    outline: none;
+}
+
+.app-dialog-input:focus {
+    border-color: var(--accent-color);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-color) 20%, transparent);
+}
+
+.app-dialog > .app-dialog-error {
+    margin: 8px 0 0;
+    color: #b42318;
+    font-size: 11px;
+    opacity: 1;
+}
+
+.app-dialog-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 18px;
+}
+
+.app-dialog-actions button {
+    min-height: 34px;
+    padding: 7px 12px;
+    border: 1px solid color-mix(in srgb, var(--text-color) 18%, transparent);
+    border-radius: 6px;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.app-dialog-secondary {
+    background: transparent;
+    color: inherit;
+}
+
+.app-dialog-secondary:hover {
+    background: color-mix(in srgb, var(--text-color) 8%, transparent);
+}
+
+.app-dialog-primary {
+    border-color: var(--accent-color) !important;
+    background: var(--accent-color);
+    color: var(--bg-color);
+}
+
+.app-dialog-primary:hover {
+    filter: brightness(0.96);
+}
+
 .canvas-workspace {
     flex: 1;
     display: flex;

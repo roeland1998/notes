@@ -43,6 +43,18 @@ document.addEventListener('DOMContentLoaded', async () => {
   const contextFolderColorPicker = document.getElementById('context-folder-color-picker');
   const contextFolderColorHex = document.getElementById('context-folder-color-hex');
   const contextFolderColorReset = document.getElementById('context-folder-color-reset');
+  const appDialogBackdrop = document.getElementById('app-dialog-backdrop');
+  const appDialogForm = document.getElementById('app-dialog');
+  const appDialogTitle = document.getElementById('app-dialog-title');
+  const appDialogDescription = document.getElementById('app-dialog-description');
+  const appDialogLabel = document.getElementById('app-dialog-label');
+  const appDialogInput = document.getElementById('app-dialog-input');
+  const appDialogError = document.getElementById('app-dialog-error');
+  const appDialogCancel = document.getElementById('app-dialog-cancel');
+  const appDialogSubmit = document.getElementById('app-dialog-submit');
+  let resolveAppDialog = null;
+  let validateAppDialogInput = null;
+  let appDialogPreviousFocus = null;
   document.body.appendChild(fileContextMenu);
 
   const bgPicker = document.getElementById('bg-picker');
@@ -93,6 +105,70 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   }
 
+  // Sluit de eigen invoerdialoog en geeft de ingevoerde waarde of annulering terug.
+  function closeAppDialog(value = null) {
+    if (!resolveAppDialog) return;
+    const resolve = resolveAppDialog;
+    resolveAppDialog = null;
+    validateAppDialogInput = null;
+    appDialogBackdrop.hidden = true;
+    resolve(value);
+    if (appDialogPreviousFocus?.isConnected) appDialogPreviousFocus.focus();
+    appDialogPreviousFocus = null;
+  }
+
+  // Toont een invoerveld dat de kleuren en knoppen van Atelier gebruikt.
+  function showInputDialog(options) {
+    if (resolveAppDialog) closeAppDialog(null);
+    return new Promise(resolve => {
+      resolveAppDialog = resolve;
+      validateAppDialogInput = options.validate || null;
+      appDialogPreviousFocus = document.activeElement;
+      appDialogTitle.textContent = options.title;
+      appDialogDescription.textContent = options.description || '';
+      appDialogDescription.hidden = !options.description;
+      appDialogLabel.textContent = options.label;
+      appDialogInput.type = options.type || 'text';
+      appDialogInput.inputMode = options.inputMode || 'text';
+      appDialogInput.value = String(options.value ?? '');
+      appDialogInput.placeholder = options.placeholder || '';
+      appDialogSubmit.textContent = options.submitLabel || 'Bevestigen';
+      appDialogError.textContent = '';
+      appDialogError.hidden = true;
+      appDialogBackdrop.hidden = false;
+      appDialogInput.focus();
+      appDialogInput.select();
+    });
+  }
+
+  // Controleert de invoer voordat de dialoog de waarde teruggeeft.
+  appDialogForm.addEventListener('submit', event => {
+    event.preventDefault();
+    const error = validateAppDialogInput?.(appDialogInput.value);
+    if (error) {
+      appDialogError.textContent = error;
+      appDialogError.hidden = false;
+      appDialogInput.focus();
+      return;
+    }
+    closeAppDialog(appDialogInput.value);
+  });
+  appDialogCancel.addEventListener('click', () => closeAppDialog(null));
+  appDialogBackdrop.addEventListener('click', event => {
+    if (event.target === appDialogBackdrop) closeAppDialog(null);
+  });
+  appDialogForm.addEventListener('keydown', event => {
+    if (event.key !== 'Tab') return;
+    const focusable = [appDialogInput, appDialogCancel, appDialogSubmit];
+    if (event.shiftKey && document.activeElement === focusable[0]) {
+      event.preventDefault();
+      focusable[focusable.length - 1].focus();
+    } else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) {
+      event.preventDefault();
+      focusable[0].focus();
+    }
+  });
+
   // Vouw de map en eventuele bovenliggende mappen open zodat een nieuw item zichtbaar is.
   function expandTreePath(path) {
     if (!path) return;
@@ -111,7 +187,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   btnMobileFormat.addEventListener('click', () => toggleMobileSidebar(rightSidebar, btnMobileFormat));
   mobileBackdrop.addEventListener('click', closeMobileSidebars);
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') closeMobileSidebars();
+    if (event.key === 'Escape') {
+      closeMobileSidebars();
+      closeAppDialog();
+    }
   });
   mobileQuery.addEventListener('change', () => {
     closeMobileSidebars();
@@ -241,6 +320,8 @@ h3 { font-size: 1.15em; line-height: 1.3; margin: 0.9em 0.2em; }
 p { margin: 0 0 0.25em; }
 ul, ol { margin: 0.6em 0 1em 1.4em; }
 li { margin-bottom: 0.25em; }
+blockquote.notion-callout { display: flex; width: fit-content; max-width: 100%; margin: 1.4em 0; padding: 16px 20px; border: 1px solid color-mix(in srgb, ${noteTheme.text} 15%, transparent); border-radius: 12px; background: var(--accent-color, ${noteTheme.accent}); color: var(--bg-color, ${noteTheme.bg}); }
+.notion-callout-content { min-height: 24px; }
 table { width: 100%; border-collapse: collapse; margin: 1.4em 0; }
 td, th { border: 1px solid ${noteTheme.text}; padding: 8px 12px; text-align: left; vertical-align: top; }
 img { max-width: 100%; height: auto; }
@@ -828,8 +909,14 @@ img { max-width: 100%; height: auto; }
   // Maakt een nieuwe lokale HTML-notitie aan in de gekozen map.
   async function createLocalNote(directoryHandle, parentPath = '') {
     if (!directoryHandle) return;
-    const rawName = prompt('Naam voor de nieuwe notitie:', 'nieuwe-notitie');
-    if (!rawName) return;
+    const rawName = await showInputDialog({
+      title: 'Nieuwe notitie',
+      description: 'Kies een naam voor het HTML-bestand.',
+      label: 'Naam van de notitie',
+      value: 'nieuwe-notitie',
+      validate: value => value.trim() ? '' : 'Vul een naam in.'
+    });
+    if (rawName === null) return;
 
     const fileName = makeHtmlFilename(rawName);
     if (!fileName) return;
@@ -859,8 +946,14 @@ img { max-width: 100%; height: auto; }
   // Maakt een lege map aan in de gekozen map en ververst daarna de lijst.
   async function createLocalFolder(directoryHandle, parentPath = '') {
     if (!directoryHandle) return;
-    const rawName = prompt('Naam voor de nieuwe map:', 'nieuwe map');
-    if (!rawName || !rawName.trim()) return;
+    const rawName = await showInputDialog({
+      title: 'Nieuwe map',
+      description: 'Kies een naam voor de map.',
+      label: 'Naam van de map',
+      value: 'nieuwe map',
+      validate: value => value.trim() ? '' : 'Vul een naam in.'
+    });
+    if (rawName === null) return;
 
     try {
       const created = await createUniqueDirectoryHandle(directoryHandle, rawName);
@@ -1257,56 +1350,64 @@ img { max-width: 100%; height: auto; }
     return range && !range.collapsed ? range : null;
   }
 
-  // Vraagt om een veilige link. Een adres zonder begin krijgt automatisch https://.
-  function getNoteLinkUrl() {
-    const enteredUrl = prompt('Naar welk website- of mailadres moet de link gaan?', 'https://');
+  // Vraagt om een veilige link en toont invoerfouten in de eigen dialoog.
+  async function getNoteLinkUrl() {
+    const enteredUrl = await showInputDialog({
+      title: 'Link invoegen',
+      description: 'Een webadres zonder begin krijgt automatisch https://. Gebruik mailto: voor e-mail.',
+      label: 'Webadres of e-mailadres',
+      value: 'https://',
+      validate: value => {
+        const url = value.trim();
+        if (!url) return 'Vul een webadres of e-mailadres in.';
+        if (/^[a-z][a-z\d+.-]*:/i.test(url) && !/^(https?:\/\/|mailto:)/i.test(url)) {
+          return 'Gebruik https://, http:// of mailto:.';
+        }
+        return '';
+      }
+    });
     if (enteredUrl === null) return null;
 
     const url = enteredUrl.trim();
     if (!url) return null;
-
-    if (/^[a-z][a-z\d+.-]*:/i.test(url) && !/^(https?:\/\/|mailto:)/i.test(url)) {
-      alert('Gebruik een adres dat begint met https://, http:// of mailto:.');
-      return null;
-    }
-
     return /^(https?:\/\/|mailto:|#)/i.test(url) ? url : `https://${url}`;
   }
 
   // Maakt een gewone link of een opvallende knoplink van geselecteerde tekst.
-  function insertLink(asButton = false) {
+  async function insertLink(asButton = false) {
     if (!currentFile) {
-      alert('Open eerst een notitie.');
+      saveStatus.textContent = 'Open eerst een notitie om een link in te voegen.';
       return;
     }
 
     const range = getEditorRange();
     if (!range) {
-      alert('Klik eerst in de notitie waar de link moet komen.');
+      saveStatus.textContent = 'Klik eerst in de notitie waar de link moet komen.';
       return;
     }
-
-    const url = getNoteLinkUrl();
-    if (!url) return;
 
     const startNode = range.startContainer.nodeType === Node.TEXT_NODE
       ? range.startContainer.parentElement
       : range.startContainer;
     const existingLink = startNode.closest('a');
+    const isEditingExistingLink = existingLink && editor.contains(existingLink)
+      && (range.collapsed || existingLink.contains(range.commonAncestorContainer));
 
-    // Als de cursor al in een link staat, pas die link aan in plaats van links te stapelen.
-    if (existingLink && editor.contains(existingLink)
-      && (range.collapsed || existingLink.contains(range.commonAncestorContainer))) {
-      existingLink.setAttribute('href', url);
-      existingLink.classList.toggle('note-button', asButton);
-      saveCurrentFile();
+    // Houd een nieuwe link binnen één alinea; zo wordt geen ongeldige link over meerdere regels gemaakt.
+    if (!isEditingExistingLink && !range.collapsed
+      && getClosestBlock(range.startContainer) !== getClosestBlock(range.endContainer)) {
+      saveStatus.textContent = 'Selecteer tekst binnen één regel om er een link van te maken.';
       return;
     }
 
-    // Houd een nieuwe link binnen één alinea; zo wordt geen ongeldige link over meerdere regels gemaakt.
-    if (!range.collapsed
-      && getClosestBlock(range.startContainer) !== getClosestBlock(range.endContainer)) {
-      alert('Selecteer tekst binnen één regel om er een link van te maken.');
+    const url = await getNoteLinkUrl();
+    if (!url) return;
+
+    // Als de cursor al in een link staat, pas die link aan in plaats van links te stapelen.
+    if (isEditingExistingLink) {
+      existingLink.setAttribute('href', url);
+      existingLink.classList.toggle('note-button', asButton);
+      saveCurrentFile();
       return;
     }
 
@@ -1315,8 +1416,14 @@ img { max-width: 100%; height: auto; }
     if (asButton) link.className = 'note-button';
 
     if (range.collapsed) {
-      const label = prompt(asButton ? 'Tekst op de knop:' : 'Tekst van de link:', asButton ? 'Openen' : 'Link');
-      if (!label?.trim()) return;
+      const label = await showInputDialog({
+        title: asButton ? 'Knop toevoegen' : 'Linktekst toevoegen',
+        description: 'Kies de tekst die in de notitie zichtbaar wordt.',
+        label: asButton ? 'Tekst op de knop' : 'Tekst van de link',
+        value: asButton ? 'Openen' : 'Link',
+        validate: value => value.trim() ? '' : 'Vul tekst in.'
+      });
+      if (label === null) return;
       link.textContent = label.trim();
       range.insertNode(link);
     } else {
@@ -1336,33 +1443,41 @@ img { max-width: 100%; height: auto; }
   }
 
   // Voegt een tabel toe na de huidige regel en zet de cursor in de eerste cel.
-  function insertTable() {
+  async function insertTable() {
     if (!currentFile) {
-      alert('Open eerst een notitie.');
-      return;
-    }
-
-    const rowInput = prompt('Hoeveel rijen moet de tabel hebben? (1-20)', '2');
-    if (rowInput === null) return;
-    const rowCount = Number(rowInput);
-    if (!Number.isInteger(rowCount) || rowCount < 1 || rowCount > 20) {
-      alert('Kies een heel aantal rijen tussen 1 en 20.');
-      return;
-    }
-
-    const columnInput = prompt('Hoeveel kolommen moet de tabel hebben? (1-20)', '2');
-    if (columnInput === null) return;
-    const columnCount = Number(columnInput);
-    if (!Number.isInteger(columnCount) || columnCount < 1 || columnCount > 20) {
-      alert('Kies een heel aantal kolommen tussen 1 en 20.');
+      saveStatus.textContent = 'Open eerst een notitie om een tabel in te voegen.';
       return;
     }
 
     const range = getEditorRange();
     if (!range) {
-      alert('Klik eerst in de notitie waar de tabel moet komen.');
+      saveStatus.textContent = 'Klik eerst in de notitie waar de tabel moet komen.';
       return;
     }
+
+    const rowInput = await showInputDialog({
+      title: 'Tabel invoegen',
+      description: 'Kies hoeveel rijen de tabel krijgt (1-20).',
+      label: 'Aantal rijen',
+      value: '2',
+      inputMode: 'numeric',
+      validate: value => Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 20
+        ? '' : 'Kies een heel aantal rijen tussen 1 en 20.'
+    });
+    if (rowInput === null) return;
+    const rowCount = Number(rowInput);
+
+    const columnInput = await showInputDialog({
+      title: 'Tabel invoegen',
+      description: 'Kies hoeveel kolommen de tabel krijgt (1-20).',
+      label: 'Aantal kolommen',
+      value: '2',
+      inputMode: 'numeric',
+      validate: value => Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 20
+        ? '' : 'Kies een heel aantal kolommen tussen 1 en 20.'
+    });
+    if (columnInput === null) return;
+    const columnCount = Number(columnInput);
 
     const table = document.createElement('table');
     const body = document.createElement('tbody');
@@ -1402,6 +1517,52 @@ img { max-width: 100%; height: auto; }
     const caret = document.createRange();
     caret.selectNodeContents(firstCell);
     caret.collapse(true);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(caret);
+    saveCurrentFile();
+  }
+
+  // Voegt een kleurblok toe en plaatst eventueel geselecteerde tekst erin.
+  function insertBlockquote() {
+    if (!currentFile) {
+      saveStatus.textContent = 'Open eerst een notitie om een blokquote toe te voegen.';
+      return;
+    }
+
+    const range = getEditorRange();
+    if (!range) {
+      saveStatus.textContent = 'Klik eerst in de notitie waar het blokquote moet komen.';
+      return;
+    }
+
+    const hadSelection = !range.collapsed;
+    const startElement = range.startContainer.nodeType === Node.TEXT_NODE
+      ? range.startContainer.parentElement
+      : range.startContainer;
+    const block = getClosestBlock(range.startContainer);
+    const insertionContainer = startElement.closest('table, ul, ol, blockquote')
+      || (block === editor ? editor : block);
+    const quote = document.createElement('blockquote');
+    quote.className = 'notion-callout';
+    const content = document.createElement('div');
+    content.className = 'notion-callout-content';
+    content.dataset.placeholder = 'Typ hier je tip of code...';
+    if (hadSelection) content.appendChild(range.extractContents());
+    quote.appendChild(content);
+
+    if (insertionContainer === editor) {
+      range.insertNode(quote);
+    } else if (insertionContainer.parentNode) {
+      insertionContainer.parentNode.insertBefore(quote, insertionContainer.nextSibling);
+    } else {
+      range.insertNode(quote);
+    }
+
+    editor.focus();
+    const caret = document.createRange();
+    caret.selectNodeContents(content);
+    caret.collapse(!hadSelection);
     const selection = window.getSelection();
     selection.removeAllRanges();
     selection.addRange(caret);
@@ -1699,12 +1860,14 @@ img { max-width: 100%; height: auto; }
   const insertLinkButton = document.getElementById('btn-insert-link');
   const insertTableButton = document.getElementById('btn-insert-table');
   const insertButtonButton = document.getElementById('btn-insert-button');
-  [insertLinkButton, insertTableButton, insertButtonButton].forEach(button => {
+  const insertBlockquoteButton = document.getElementById('btn-insert-blockquote');
+  [insertLinkButton, insertTableButton, insertButtonButton, insertBlockquoteButton].forEach(button => {
     button.addEventListener('mousedown', event => event.preventDefault());
   });
   insertLinkButton.addEventListener('click', () => insertLink());
   insertTableButton.addEventListener('click', insertTable);
   insertButtonButton.addEventListener('click', () => insertLink(true));
+  insertBlockquoteButton.addEventListener('click', insertBlockquote);
 
   editor.addEventListener('click', (e) => {
     if (e.altKey) return;
@@ -1721,6 +1884,28 @@ img { max-width: 100%; height: auto; }
   let listShortcutPending = false;
   // Verwerk sneltoetsen voor bullets, koppen, markeren en inspringen.
   editor.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing) {
+      const range = getEditorRange();
+      const activeElement = range?.startContainer.nodeType === Node.TEXT_NODE
+        ? range.startContainer.parentElement
+        : range?.startContainer;
+      const quote = activeElement?.closest('blockquote.notion-callout');
+      if (quote?.parentNode) {
+        e.preventDefault();
+        const paragraph = document.createElement('p');
+        paragraph.appendChild(document.createElement('br'));
+        quote.parentNode.insertBefore(paragraph, quote.nextSibling);
+        const caret = document.createRange();
+        caret.setStart(paragraph, 0);
+        caret.collapse(true);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(caret);
+        saveCurrentFile();
+        return;
+      }
+    }
+
     const isOptionEight = e.altKey && !e.metaKey && !e.ctrlKey &&
       (e.code === 'Digit8' || e.key === '•');
     if (isOptionEight) {
