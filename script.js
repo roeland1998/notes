@@ -85,7 +85,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function setFocusMode(isActive) {
     document.body.classList.toggle('focus-mode', isActive);
-    btnFocus.textContent = isActive ? 'Ⅱ' : '▶';
+    btnFocus.textContent = isActive ? '❚❚ Focus' : '▶ Focus';
     btnFocus.setAttribute('aria-label', isActive ? 'Focusmodus beëindigen' : 'Focusmodus starten');
     btnFocus.setAttribute('title', isActive ? 'Focusmodus beëindigen' : 'Focusmodus starten');
     btnFocus.setAttribute('aria-pressed', String(isActive));
