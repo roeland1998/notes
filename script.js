@@ -1382,7 +1382,7 @@ img { max-width: 100%; height: auto; }
     saveTimeout = null;
 
     // Bewaar eerst de vorige notitie; bij een extern wijzigingsconflict vraagt Atelier om bevestiging.
-    if (currentFile && !isLoadingFile && !await saveCurrentFile()) {
+    if (currentFile && !isLoadingFile && !await saveCurrentFile(true)) {
       if (!currentFile?.externalConflict || !await showAppConfirm({
         title: 'GitHub-versie openen?',
         description: 'Deze notitie kon niet worden opgeslagen. De versie uit GitHub openen verwerpt de niet-opgeslagen tekst in Atelier.',
@@ -1776,7 +1776,7 @@ img { max-width: 100%; height: auto; }
 
   // --- 3. AUTOMATISCH OPSLAAN NAAR GITHUB ---
   // Slaat de editorinhoud op; meerdere verzoeken worden netjes achter elkaar uitgevoerd.
-  async function saveCurrentFile() {
+  async function saveCurrentFile(showActivity = false) {
     if (!currentFile) return false;
     if (isLoadingFile) {
       currentFile.saveError = 'Wacht tot de notitie klaar is met laden.';
@@ -1792,7 +1792,7 @@ img { max-width: 100%; height: auto; }
         return;
       }
       isSavingFile = true;
-      setFileActivity('Notitie opslaan...');
+      if (showActivity) setFileActivity('Notitie opslaan...');
       try {
         file.sha = await githubWriteFile(file.path, savedHtml,
           `Notitie bijgewerkt: ${file.path}`, file.sha);
@@ -1808,7 +1808,7 @@ img { max-width: 100%; height: auto; }
         throw error;
       } finally {
         isSavingFile = false;
-        if (!isLoadingFile) setFileActivity(null);
+        if (showActivity && !isLoadingFile) setFileActivity(null);
       }
     };
     // De volgende save wacht tot de vorige klaar is, om overschrijven te voorkomen.
