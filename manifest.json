@@ -1,8 +1,8 @@
 {
   "id": "./",
-  "name": "Atelier — Lokale Notities & Schrijfstudio",
+  "name": "Atelier — Notities & Schrijfstudio",
   "short_name": "Atelier",
-  "description": "Lokale notities en schrijfstudio.",
+  "description": "Privénotities en schrijfstudio met GitHub-opslag.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

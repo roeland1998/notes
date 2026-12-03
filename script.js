@@ -8,12 +8,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   const GOOGLE_DOCS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbwzLCDNeOkPTEqMJtWHADG87WmpyB8p-iSYl2hshemOgyKYqU8K6oWeyAM83Ltmvzv71Q/exec';
   const GOOGLE_DOCS_API_TOKEN = 'API_Roeland_2026';
 
-  // IndexedDB bewaart alleen de koppeling naar de gekozen map, niet de notitietekst.
-  const LOCAL_DB_NAME = 'atelier-local-files';
-  const LOCAL_DB_STORE = 'settings';
+  const GITHUB_CONFIG_KEY = 'atelier_github_config';
 
   // `let` is een waarde die later kan veranderen; `null` betekent hier: nog niets gekozen.
-  let localDirectoryHandle = null;
+  let githubConfig = null;
+  let savedGithubRepository = '';
+  let githubBranch = null;
+  let githubTreePaths = new Map();
+  let githubFolderPaths = new Set();
+  let folderContentSequence = 0;
   let currentFile = null;
   let draggedFile = null;
   let contextMenuTarget = null;
@@ -32,7 +35,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   const wordCountDisplay = document.getElementById('word-count');
   const saveStatus = document.getElementById('save-status');
   const fileTree = document.getElementById('file-tree');
-  const btnOpenFolder = document.getElementById('btn-open-folder');
+  const btnConnectGithub = document.getElementById('btn-connect-github');
+  const btnImportFolder = document.getElementById('btn-import-folder');
+  const btnDisconnectGithub = document.getElementById('btn-disconnect-github');
   const btnNewFile = document.getElementById('btn-new-file');
   const btnNewFolder = document.getElementById('btn-new-folder');
   const btnExportDoc = document.getElementById('btn-export-doc');
@@ -371,220 +376,240 @@ img { max-width: 100%; height: auto; }
     return stem ? `${stem}.html` : null;
   }
 
-  // Maakt een mapnaam veilig voor het bestandssysteem van de computer.
+  // Maakt een mapnaam geschikt voor opslag in GitHub.
   function safeDirectoryName(name) {
     return String(name || '').trim().replace(/[\\/:*?"<>|]/g, '-')
       .replace(/^\.+|\.+$/g, '').trim() || 'Map';
   }
 
-  // Zoekt een vrije bestandsnaam; als die al bestaat, probeert de functie bijvoorbeeld "(2)".
-  async function createUniqueFileHandle(directoryHandle, fileName) {
+  function encodeBase64(text) {
+    const bytes = new TextEncoder().encode(text);
+    let binary = '';
+    for (const byte of bytes) binary += String.fromCharCode(byte);
+    return btoa(binary);
+  }
+
+  function decodeBase64(value) {
+    const binary = atob(value.replace(/\s/g, ''));
+    const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+    return new TextDecoder().decode(bytes);
+  }
+
+  function githubContentsEndpoint(path) {
+    const encodedPath = path.split('/').map(encodeURIComponent).join('/');
+    return `/repos/${encodeURIComponent(githubConfig.owner)}/${encodeURIComponent(githubConfig.repo)}`
+      + `/contents/${encodedPath}`;
+  }
+
+  async function githubRequest(endpoint, options = {}) {
+    if (!githubConfig?.token) throw new Error('Koppel eerst een GitHub-repository.');
+    const response = await fetch(`https://api.github.com${endpoint}`, {
+      ...options,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${githubConfig.token}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+        ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+        ...options.headers
+      }
+    });
+    if (response.status === 204) return null;
+
+    let data;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
+    }
+    if (!response.ok) {
+      const message = response.status === 401
+        ? 'De GitHub-token is ongeldig of verlopen. Koppel GitHub opnieuw.'
+        : response.status === 403
+          ? 'GitHub weigert deze actie. Controleer of de token Contents: Read and write heeft en niet is verlopen.'
+          : data?.message || `GitHub gaf een foutmelding (${response.status}).`;
+      const error = new Error(message);
+      error.status = response.status;
+      throw error;
+    }
+    return data;
+  }
+
+  async function githubGetTree() {
+    const tree = await githubRequest(
+      `/repos/${encodeURIComponent(githubConfig.owner)}/${encodeURIComponent(githubConfig.repo)}`
+        + `/git/trees/${encodeURIComponent(githubBranch)}?recursive=1`
+    );
+    if (tree.truncated) {
+      throw new Error('Deze repository bevat te veel bestanden om in één keer te tonen.');
+    }
+    return tree.tree;
+  }
+
+  async function githubReadBlob(sha) {
+    const blob = await githubRequest(
+      `/repos/${encodeURIComponent(githubConfig.owner)}/${encodeURIComponent(githubConfig.repo)}/git/blobs/${sha}`
+    );
+    if (blob.encoding !== 'base64') throw new Error('GitHub leverde een onbekend bestandsformaat terug.');
+    return decodeBase64(blob.content);
+  }
+
+  async function githubWriteFile(path, content, message, sha = null) {
+    const result = await githubRequest(githubContentsEndpoint(path), {
+      method: 'PUT',
+      body: JSON.stringify({
+        message,
+        content: encodeBase64(content),
+        branch: githubBranch,
+        ...(sha ? { sha } : {})
+      })
+    });
+    githubTreePaths.set(path, { type: 'blob', sha: result.content.sha });
+    return result.content.sha;
+  }
+
+  async function githubDeleteFile(path, sha, message) {
+    await githubRequest(githubContentsEndpoint(path), {
+      method: 'DELETE',
+      body: JSON.stringify({ message, sha, branch: githubBranch })
+    });
+    githubTreePaths.delete(path);
+  }
+
+  function createUniqueGithubFilePath(parentPath, fileName) {
     const stem = fileName.replace(/\.html$/i, '');
     for (let suffix = 1; suffix < 10000; suffix++) {
       const candidate = `${stem}${suffix === 1 ? '' : ` (${suffix})`}.html`;
-      try {
-        await directoryHandle.getFileHandle(candidate);
-      } catch (error) {
-        if (error.name === 'NotFoundError') {
-          return {
-            name: candidate,
-            handle: await directoryHandle.getFileHandle(candidate, { create: true })
-          };
-        }
-        if (error.name !== 'TypeMismatchError') throw error;
-      }
+      const path = `${parentPath}${candidate}`;
+      if (!githubTreePaths.has(path)) return { name: candidate, path };
     }
     throw new Error('Er konden geen unieke bestandsnamen worden gemaakt.');
   }
 
-  // Doet hetzelfde als de vorige functie, maar dan voor een nieuwe map.
-  async function createUniqueDirectoryHandle(directoryHandle, name) {
+  async function createGithubFolder(parentPath, name) {
     const baseName = safeDirectoryName(name);
     for (let suffix = 1; suffix < 10000; suffix++) {
-      const candidate = `${baseName}${suffix === 1 ? '' : ` (${suffix})`}`;
-      try {
-        await directoryHandle.getDirectoryHandle(candidate);
-      } catch (error) {
-        if (error.name === 'NotFoundError') {
-          return {
-            name: candidate,
-            handle: await directoryHandle.getDirectoryHandle(candidate, { create: true })
-          };
-        }
-        if (error.name !== 'TypeMismatchError') throw error;
-      }
+      const folderName = `${baseName}${suffix === 1 ? '' : ` (${suffix})`}`;
+      const path = `${parentPath}${folderName}`;
+      if (githubFolderPaths.has(path) || githubTreePaths.has(path)) continue;
+      await githubWriteFile(`${path}/.gitkeep`, '', `Map aangemaakt: ${path}`);
+      githubFolderPaths.add(path);
+      return { name: folderName, path: `${path}/` };
     }
     throw new Error('Er konden geen unieke mapnamen worden gemaakt.');
   }
 
-  // Schrijft de notitie als één compleet HTML-bestand naar de gekozen map.
-  async function writeLocalDocument(handle, bodyHtml, theme, title) {
-    const writable = await handle.createWritable();
-    try {
-      await writable.write(makeHtmlDocument(title, bodyHtml, theme));
-      await writable.close();
-    } catch (error) {
-      try {
-        await writable.abort();
-      } catch (abortError) {
-        console.error('Kon het tijdelijke schrijfbestand niet opruimen:', abortError);
-      }
-      throw error;
-    }
-  }
-
-  // Slaat de notitie alleen op als niemand het bestand intussen buiten Atelier heeft veranderd.
-  async function saveLocalFile(file, bodyHtml, theme, title) {
-    const currentVersion = await file.handle.getFile();
-    if (Number.isFinite(file.lastModified)
-      && (currentVersion.lastModified !== file.lastModified || currentVersion.size !== file.size)) {
-      const error = new Error(
-        'Dit bestand is buiten Atelier gewijzigd. Kopieer eventuele wijzigingen en open de notitie opnieuw.'
-      );
-      // Deze eigen foutnaam laat de rest van de app herkennen dat er een wijzigingsconflict is.
-      error.name = 'ExternalModificationError';
-      throw error;
-    }
-    await writeLocalDocument(file.handle, bodyHtml, theme, title);
-    const savedVersion = await file.handle.getFile();
-    file.lastModified = savedVersion.lastModified;
-    file.size = savedVersion.size;
-    file.externalConflict = false;
-  }
-
-  // Verplaatst een HTML-bestand door het eerst veilig te kopiëren en daarna de oude versie te verwijderen.
-  async function moveLocalFile(fileItem, targetDirectoryHandle, targetPath) {
+  async function moveGithubFile(fileItem, targetPath) {
     if (fileItem.parentPath === targetPath) return;
-
     const isCurrentFile = currentFile?.id === fileItem.id;
-    if (isCurrentFile) {
-      clearTimeout(saveTimeout);
-      saveTimeout = null;
-      if (!await saveCurrentFile()) {
-        throw new Error('De geopende notitie kon niet veilig worden opgeslagen; de verplaatsing is afgebroken.');
-      }
+    if (isCurrentFile && !await saveCurrentFile()) {
+      throw new Error('De geopende notitie kon niet veilig worden opgeslagen; de verplaatsing is afgebroken.');
     }
 
-    const sourceFile = await fileItem.handle.getFile();
-    const destination = await createUniqueFileHandle(targetDirectoryHandle, fileItem.name);
-    let writable;
-
+    const sourceSha = isCurrentFile ? currentFile.sha : fileItem.sha;
+    const content = await githubReadBlob(sourceSha);
+    const destination = createUniqueGithubFilePath(targetPath, fileItem.name);
+    const newSha = await githubWriteFile(destination.path, content,
+      `Notitie verplaatst naar ${targetPath || 'de hoofdmap'}`);
     try {
-      writable = await destination.handle.createWritable();
-      await writable.write(await sourceFile.text());
-      await writable.close();
+      await githubDeleteFile(fileItem.path, sourceSha, `Notitie verplaatst uit ${fileItem.parentPath || 'de hoofdmap'}`);
     } catch (error) {
-      if (writable) {
-        try {
-          await writable.abort();
-        } catch (abortError) {
-          console.error('De tijdelijke kopie kon niet worden opgeruimd:', abortError);
-        }
-      }
-      try {
-        await targetDirectoryHandle.removeEntry(destination.name);
-      } catch (cleanupError) {
-        if (cleanupError.name !== 'NotFoundError') {
-          console.error('De mislukte kopie kon niet worden verwijderd:', cleanupError);
-        }
-      }
-      throw error;
+      throw new Error(`De notitie staat nu ook in “${targetPath || 'de hoofdmap'}”; `
+        + `de oude versie kon niet worden verwijderd: ${error.message}`);
     }
 
-    const movedFile = await destination.handle.getFile();
-    try {
-      await fileItem.parentHandle.removeEntry(fileItem.name);
-    } catch (error) {
-      try {
-        await targetDirectoryHandle.removeEntry(destination.name);
-      } catch (cleanupError) {
-        console.error('De bron bleef staan en de extra kopie kon niet worden verwijderd:', cleanupError);
-        throw new Error(
-          `De notitie staat nu ook in “${targetPath || 'de hoofdmap'}”; de oude versie kon niet worden verwijderd.`
-        );
-      }
-      throw new Error(`De notitie kon niet uit de oude map worden verwijderd: ${error.message}`);
-    }
-
-    const newId = `${targetPath}${destination.name}`;
     if (isCurrentFile) {
-      currentFile.id = newId;
+      currentFile.id = destination.path;
+      currentFile.path = destination.path;
       currentFile.name = destination.name;
-      currentFile.handle = destination.handle;
-      currentFile.lastModified = movedFile.lastModified;
-      currentFile.size = movedFile.size;
+      currentFile.parentPath = targetPath;
+      currentFile.sha = newSha;
     }
 
-    await refreshLocalFileTree();
-    const targetFolder = Array.from(fileTree.querySelectorAll('.tree-folder'))
-      .find(folder => folder.dataset.folderPath === targetPath);
-    if (targetFolder) {
-      targetFolder.classList.remove('collapsed');
-      const toggle = targetFolder.querySelector('.folder-toggle');
-      toggle?.setAttribute('aria-expanded', 'true');
-      toggle?.setAttribute('aria-label', `Vouw map ${targetFolder.querySelector('.folder-name').textContent} dicht`);
-    }
+    await refreshGithubFileTree();
+    expandTreePath(targetPath);
     saveStatus.textContent = `Notitie verplaatst naar “${targetPath || 'de hoofdmap'}”.`;
   }
 
-  // Ververs de lijst links zodat nieuwe of gekopieerde bestanden meteen zichtbaar zijn.
-  async function refreshLocalFileTree() {
-    if (!localDirectoryHandle) return;
-    renderFileTree(await collectLocalFiles(localDirectoryHandle));
+  async function collectGithubFiles() {
+    const tree = await githubGetTree();
+    githubTreePaths = new Map(tree.map(entry => [entry.path, { type: entry.type, sha: entry.sha }]));
+    githubFolderPaths = new Set(
+      tree.filter(entry => entry.type === 'tree').map(entry => entry.path)
+    );
+
+    const root = [];
+    const directories = new Map([['', root]]);
+    const folderNodes = new Map();
+    const ensureDirectory = path => {
+      if (directories.has(path)) return directories.get(path);
+      const separator = path.lastIndexOf('/');
+      const parentPath = separator < 0 ? '' : path.slice(0, separator);
+      const name = separator < 0 ? path : path.slice(separator + 1);
+      const parent = ensureDirectory(parentPath);
+      const directory = {
+        kind: 'directory',
+        id: `${path}/`,
+        path: `${path}/`,
+        name,
+        color: null,
+        children: []
+      };
+      parent.push(directory);
+      directories.set(path, directory.children);
+      folderNodes.set(path, directory);
+      return directory.children;
+    };
+
+    for (const entry of tree) {
+      const segments = entry.path.split('/');
+      const name = segments.at(-1);
+      if (segments.slice(0, -1).some(segment => segment.startsWith('.'))) continue;
+      if (name.startsWith('.') && name !== '.atelier-folder.json') continue;
+      const parentPath = segments.slice(0, -1).join('/');
+      const parent = ensureDirectory(parentPath);
+      if (entry.type === 'tree') {
+        ensureDirectory(entry.path);
+      } else if (name === '.atelier-folder.json') {
+        const settings = JSON.parse(await githubReadBlob(entry.sha));
+        if (settings?.color != null) {
+          const color = normalizeHex(String(settings.color));
+          if (!color) throw new Error(`Ongeldige mapkleur in ${entry.path}.`);
+          const folderNode = folderNodes.get(parentPath);
+          if (folderNode) folderNode.color = color;
+        }
+      } else if (name.startsWith('.')) {
+        continue;
+      } else if (entry.type === 'blob' && name.toLowerCase().endsWith('.html')) {
+        parent.push({
+          kind: 'file',
+          id: entry.path,
+          path: entry.path,
+          parentPath: parentPath ? `${parentPath}/` : '',
+          name,
+          sha: entry.sha
+        });
+      }
+    }
+
+    const sortItems = items => {
+      items.sort((first, second) =>
+        first.kind === second.kind ? first.name.localeCompare(second.name) :
+          first.kind === 'directory' ? -1 : 1
+      );
+      items.forEach(item => {
+        if (item.kind === 'directory') sortItems(item.children);
+      });
+    };
+    sortItems(root);
+    return root;
+  }
+
+  async function refreshGithubFileTree() {
+    renderFileTree(await collectGithubFiles());
     if (currentFile) {
       const activeFile = fileTree.querySelector(`[data-file-id="${CSS.escape(currentFile.id)}"]`);
       activeFile?.classList.add('active');
     }
-  }
-
-  // Opent de kleine browserdatabase waarin de mapkoppeling wordt onthouden.
-  function openLocalDatabase() {
-    return new Promise((resolve, reject) => {
-      const request = indexedDB.open(LOCAL_DB_NAME, 1);
-      request.onupgradeneeded = () => {
-        request.result.createObjectStore(LOCAL_DB_STORE);
-      };
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error || new Error('Lokale opslag kon niet worden geopend.'));
-    });
-  }
-
-  // Leest de eerder gekozen mapkoppeling uit de browserdatabase.
-  async function loadStoredDirectoryHandle() {
-    const database = await openLocalDatabase();
-    return new Promise((resolve, reject) => {
-      const transaction = database.transaction(LOCAL_DB_STORE, 'readonly');
-      const request = transaction.objectStore(LOCAL_DB_STORE).get('directory');
-      request.onsuccess = () => {
-        database.close();
-        resolve(request.result || null);
-      };
-      request.onerror = () => {
-        database.close();
-        reject(request.error || new Error('De gekoppelde map kon niet worden hersteld.'));
-      };
-    });
-  }
-
-  // Bewaart de mapkoppeling zodat Atelier die later opnieuw kan aanbieden.
-  async function storeDirectoryHandle(handle) {
-    const database = await openLocalDatabase();
-    return new Promise((resolve, reject) => {
-      const transaction = database.transaction(LOCAL_DB_STORE, 'readwrite');
-      transaction.objectStore(LOCAL_DB_STORE).put(handle, 'directory');
-      transaction.oncomplete = () => {
-        database.close();
-        resolve();
-      };
-      transaction.onerror = () => {
-        database.close();
-        reject(transaction.error || new Error('De mapkoppeling kon niet worden opgeslagen.'));
-      };
-      transaction.onabort = () => {
-        database.close();
-        reject(transaction.error || new Error('De mapkoppeling is niet opgeslagen.'));
-      };
-    });
   }
 
   // Doorzoekt de gekozen map en maakt een lijst van alle HTML-notities en submappen.
@@ -647,62 +672,207 @@ img { max-width: 100%; height: auto; }
     return color;
   }
 
-  // Activeert een map in Atelier en vult daarna de bestandslijst.
-  async function connectLocalFolder(handle) {
-    localDirectoryHandle = handle;
-    await storeDirectoryHandle(handle);
-    clearTimeout(saveTimeout);
-    saveTimeout = null;
-    currentFile = null;
+  function setGithubConnectionUi(isConnected) {
+    btnNewFile.disabled = !isConnected;
+    btnNewFolder.disabled = !isConnected;
+    btnImportFolder.disabled = !isConnected;
+    btnDisconnectGithub.hidden = !isConnected;
+    btnConnectGithub.textContent = isConnected ? 'GitHub-instellingen' : 'Koppel GitHub';
+    btnConnectGithub.title = isConnected
+      ? `Verbonden met ${githubConfig.owner}/${githubConfig.repo}. Klik om de koppeling te wijzigen.`
+      : 'Koppel een private GitHub-repository';
+  }
+
+  async function activateGithubConnection(config) {
+    githubConfig = config;
+    const repository = await githubRequest(
+      `/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}`
+    );
+    if (!repository.private) {
+      throw new Error('Deze repository is openbaar. Maak eerst een private repository voor je notities.');
+    }
+    if (!repository.default_branch) {
+      throw new Error('Maak de repository aan met een README zodat GitHub een standaardbranch heeft.');
+    }
+
+    githubBranch = repository.default_branch;
+    await refreshGithubFileTree();
     editor.innerHTML = '';
     editor.setAttribute('contenteditable', 'false');
-    const items = await collectLocalFiles(handle);
-    renderFileTree(items);
-    btnNewFile.disabled = false;
-    btnNewFolder.disabled = false;
+    currentFile = null;
     btnExportDoc.disabled = true;
-    btnOpenFolder.textContent = 'Andere map';
-    btnOpenFolder.title = `Kies een andere lokale map (nu: ${handle.name})`;
-    saveStatus.textContent = `Lokale map geopend: ${handle.name}`;
+    setGithubConnectionUi(true);
     updateWordCount();
   }
 
-  // De gebruiker kiest zelf een map; browsers vragen hiervoor toestemming.
-  btnOpenFolder.addEventListener('click', async () => {
+  async function connectGithub() {
+    const repoName = await showInputDialog({
+      title: 'Private GitHub-repository',
+      description: 'Maak op GitHub eerst een private repository met een README. Vul daarna de naam in als eigenaar/repository.',
+      label: 'Repository',
+      value: githubConfig
+        ? `${githubConfig.owner}/${githubConfig.repo}`
+        : savedGithubRepository,
+      placeholder: 'jouw-account/mijn-notities',
+      validate: value => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value.trim())
+        ? '' : 'Vul de GitHub-repository in als eigenaar/naam.'
+    });
+    if (repoName === null) return;
+
+    const [owner, repo] = repoName.trim().split('/');
+    const token = await showInputDialog({
+      title: 'GitHub-sleutel',
+      description: 'Gebruik een fine-grained token die alleen toegang heeft tot deze repository, met Contents: Read and write. De sleutel wordt alleen in deze browser opgeslagen; deel hem niet in chat.',
+      label: 'GitHub-token',
+      type: 'password',
+      validate: value => value.trim() ? '' : 'Vul een GitHub-token in.'
+    });
+    if (token === null) return;
+
+    if (currentFile && !await saveCurrentFile()) {
+      alert('De huidige notitie kon niet worden opgeslagen. Los dat eerst op voordat je van repository wisselt.');
+      return;
+    }
+
+    const previousConfig = githubConfig;
+    const previousBranch = githubBranch;
+    const newConfig = { owner, repo, token: token.trim() };
+    try {
+      await activateGithubConnection(newConfig);
+      localStorage.setItem(GITHUB_CONFIG_KEY, JSON.stringify(newConfig));
+      savedGithubRepository = `${owner}/${repo}`;
+      saveStatus.textContent = `Verbonden met ${owner}/${repo}.`;
+    } catch (error) {
+      githubConfig = previousConfig;
+      githubBranch = previousBranch;
+      setGithubConnectionUi(Boolean(previousConfig));
+      if (previousConfig && previousBranch) {
+        try {
+          await refreshGithubFileTree();
+        } catch (refreshError) {
+          console.error('De vorige GitHub-bestandslijst kon niet worden hersteld:', refreshError);
+        }
+      }
+      console.error('Kon geen verbinding maken met GitHub:', error);
+      alert(`GitHub koppelen is mislukt: ${error.message}`);
+    }
+  }
+
+  btnConnectGithub.addEventListener('click', () => {
+    connectGithub().catch(error => {
+      console.error('GitHub-instellingen konden niet worden geopend:', error);
+      alert(`GitHub-instellingen konden niet worden geopend: ${error.message}`);
+    });
+  });
+
+  btnDisconnectGithub.addEventListener('click', async () => {
+    if (currentFile && !await saveCurrentFile()) {
+      alert('De huidige notitie kon niet worden opgeslagen. De koppeling blijft actief.');
+      return;
+    }
+    if (!confirm('GitHub ontkoppelen op dit apparaat? De notities blijven in GitHub staan.')) return;
+    localStorage.removeItem(GITHUB_CONFIG_KEY);
+    githubConfig = null;
+    savedGithubRepository = '';
+    githubBranch = null;
+    githubTreePaths.clear();
+    githubFolderPaths.clear();
+    currentFile = null;
+    editor.innerHTML = '';
+    editor.setAttribute('contenteditable', 'false');
+    btnExportDoc.disabled = true;
+    renderFileTree([]);
+    setGithubConnectionUi(false);
+    saveStatus.textContent = 'GitHub is ontkoppeld op dit apparaat.';
+    updateWordCount();
+  });
+
+  async function importLocalFolder() {
+    if (!githubConfig) return;
     if (typeof window.showDirectoryPicker !== 'function') {
-      alert('Maptoegang is niet beschikbaar. Open Atelier in Chrome of Edge via een beveiligde verbinding (HTTPS).');
+      alert('Mapimport is niet beschikbaar in deze browser. Open Atelier op je computer in Chrome of Edge.');
       return;
     }
 
     try {
-      const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
-      if (currentFile && !await saveCurrentFile()) {
-        if (!currentFile?.externalConflict || !confirm(
-          'Deze notitie is buiten Atelier gewijzigd. Open de versie van de lokale map en verwerp de niet-opgeslagen tekst in Atelier?'
-        )) return;
-      }
-      await connectLocalFolder(handle);
-    } catch (err) {
-      if (err.name === 'AbortError') return;
-      console.error('Kon de lokale map niet openen:', err);
-      alert('Kon de lokale map niet openen: ' + err.message);
-    }
-  });
+      const handle = await window.showDirectoryPicker({ mode: 'read' });
+      const items = await collectLocalFiles(handle);
+      const countItems = list => list.reduce((count, item) =>
+        count + (item.kind === 'file' ? 1 : countItems(item.children)), 0);
+      const noteCount = countItems(items);
+      if (!confirm(
+        `${noteCount} HTML-notitie(s) uit “${handle.name}” naar ${githubConfig.owner}/${githubConfig.repo} kopiëren? `
+        + 'Bestaande bestanden in GitHub worden niet overschreven; de lokale bestanden blijven staan.'
+      )) return;
 
-  // Probeer bij het starten de vorige map terug te vinden; toestemming kan opnieuw nodig zijn.
-  loadStoredDirectoryHandle().then(async handle => {
-    if (!handle) return;
-    localDirectoryHandle = handle;
-    if (await handle.queryPermission({ mode: 'readwrite' }) === 'granted') {
-      await connectLocalFolder(handle);
-    } else {
-      btnOpenFolder.textContent = 'Koppel map';
-      btnOpenFolder.title = 'Klik om opnieuw een lokale map te kiezen';
+      const result = { notes: 0, folders: 0, conflicts: 0 };
+      const importItems = async (entries, parentPath = '') => {
+        for (const item of entries) {
+          if (item.kind === 'directory') {
+            const folderPath = `${parentPath}${item.name}`;
+            if (githubTreePaths.get(folderPath)?.type === 'blob') {
+              result.conflicts++;
+              continue;
+            }
+            if (!githubFolderPaths.has(folderPath)) {
+              await githubWriteFile(`${folderPath}/.gitkeep`, '', `Map geïmporteerd: ${folderPath}`);
+              githubFolderPaths.add(folderPath);
+              result.folders++;
+            }
+            if (item.color) {
+              const metadataPath = `${folderPath}/.atelier-folder.json`;
+              if (githubTreePaths.has(metadataPath)) {
+                result.conflicts++;
+              } else {
+                await githubWriteFile(metadataPath, JSON.stringify({ color: item.color }),
+                  `Mapkleur geïmporteerd: ${folderPath}`);
+              }
+            }
+            await importItems(item.children, `${folderPath}/`);
+          } else {
+            const destination = `${parentPath}${item.name}`;
+            if (githubTreePaths.has(destination)) {
+              result.conflicts++;
+              continue;
+            }
+            const file = await item.handle.getFile();
+            await githubWriteFile(destination, await file.text(), `Notitie geïmporteerd: ${destination}`);
+            result.notes++;
+          }
+        }
+      };
+
+      await importItems(items);
+      await refreshGithubFileTree();
+      const folderLabel = result.folders === 1 ? 'map' : 'mappen';
+      saveStatus.textContent = `Import afgerond: ${result.notes} notitie(s), ${result.folders} ${folderLabel}`
+        + (result.conflicts ? `; ${result.conflicts} bestaand(e) item(s) overgeslagen.` : '.');
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+      console.error('Importeren naar GitHub is mislukt:', error);
+      saveStatus.textContent = `Importeren mislukt: ${error.message}`;
+      alert(`Importeren naar GitHub is mislukt: ${error.message}`);
     }
-  }).catch(err => {
-    console.error('Kon de lokale mapkoppeling niet herstellen:', err);
-    saveStatus.textContent = err.message;
-  });
+  }
+
+  btnImportFolder.addEventListener('click', importLocalFolder);
+
+  try {
+    const savedConfig = JSON.parse(localStorage.getItem(GITHUB_CONFIG_KEY) || 'null');
+    if (savedConfig?.owner && savedConfig?.repo && savedConfig?.token) {
+      savedGithubRepository = `${savedConfig.owner}/${savedConfig.repo}`;
+      await activateGithubConnection(savedConfig);
+      saveStatus.textContent = `Verbonden met ${savedConfig.owner}/${savedConfig.repo}.`;
+    } else {
+      setGithubConnectionUi(false);
+    }
+  } catch (error) {
+    githubConfig = null;
+    githubBranch = null;
+    setGithubConnectionUi(false);
+    saveStatus.textContent = `GitHub kon niet worden geladen: ${error.message}`;
+    console.error('De opgeslagen GitHub-koppeling kon niet worden hersteld:', error);
+  }
 
   // Vult de linkerzijbalk met de map- en bestandsnamen.
   function renderFileTree(items) {
@@ -713,7 +883,9 @@ img { max-width: 100%; height: auto; }
     if (!items.length) {
       const emptyState = document.createElement('div');
       emptyState.className = 'empty-folder-state';
-      emptyState.textContent = 'Nog geen HTML-notities of mappen. Maak een nieuwe notitie of map.';
+      emptyState.textContent = githubConfig
+        ? 'Nog geen HTML-notities of mappen. Maak een nieuwe notitie of map.'
+        : 'Koppel een private GitHub-repository om je notities te openen.';
       fileTree.appendChild(emptyState);
       return;
     }
@@ -723,8 +895,6 @@ img { max-width: 100%; height: auto; }
   }
 
   // Geeft elke uitklapbare mapinhoud een eigen ID voor toegankelijkheidslabels.
-  let folderContentSequence = 0;
-
   // Heroicons-paden (MIT, Tailwind Labs); inline zodat Atelier geen extra iconbibliotheek laadt.
   function createTreeIcon(type) {
     const paths = {
@@ -783,7 +953,13 @@ img { max-width: 100%; height: auto; }
         const folderName = document.createElement('span');
         folderName.className = 'folder-name';
         folderName.textContent = item.name;
-        folderRow.append(folderToggle, folderIcon, folderName);
+        const addFolderButton = document.createElement('button');
+        addFolderButton.type = 'button';
+        addFolderButton.className = 'folder-add-button';
+        addFolderButton.textContent = '+';
+        addFolderButton.title = `Maak een map in ${item.name}`;
+        addFolderButton.setAttribute('aria-label', `Maak een map in ${item.name}`);
+        folderRow.append(folderToggle, folderIcon, folderName, addFolderButton);
 
         const subContainer = buildTree(item.children || [], collapsedFolders);
         subContainer.id = folderContentsId;
@@ -798,6 +974,10 @@ img { max-width: 100%; height: auto; }
         folderToggle.addEventListener('click', event => {
           event.stopPropagation();
           toggleFolder();
+        });
+        addFolderButton.addEventListener('click', event => {
+          event.stopPropagation();
+          createFolderInPath(item.path);
         });
 
         // De mapregel is een doel waar een gesleepte notitie naartoe kan.
@@ -817,7 +997,7 @@ img { max-width: 100%; height: auto; }
           if (!fileToMove || fileToMove.parentPath === item.path) return;
 
           try {
-            await moveLocalFile(fileToMove, item.handle, item.path);
+            await moveGithubFile(fileToMove, item.path);
           } catch (error) {
             console.error('Kon de notitie niet verplaatsen:', error);
             alert('Kon de notitie niet verplaatsen: ' + error.message);
@@ -861,21 +1041,20 @@ img { max-width: 100%; height: auto; }
     return container;
   }
 
-  // Leest een lokaal HTML-bestand en haalt notitietekst en opgeslagen thema eruit.
-  async function readLocalDocument(fileItem) {
-    const file = await fileItem.handle.getFile();
-    const parsed = new DOMParser().parseFromString(await file.text(), 'text/html');
+  // Leest een HTML-notitie uit GitHub en haalt de tekst en opgeslagen vormgeving eruit.
+  async function readGithubDocument(fileItem) {
+    const rawHtml = await githubReadBlob(fileItem.sha);
+    const parsed = new DOMParser().parseFromString(rawHtml, 'text/html');
     const themeMeta = parsed.querySelector('meta[name="atelier-theme"]');
     return {
       name: fileItem.name,
+      rawHtml,
       content: sanitizeNoteHtml(parsed.body.innerHTML),
-      theme: themeMeta ? JSON.parse(themeMeta.content) : null,
-      lastModified: file.lastModified,
-      size: file.size
+      theme: themeMeta ? JSON.parse(themeMeta.content) : null
     };
   }
 
-  // Slaat de huidige notitie op en opent daarna het gekozen lokale bestand.
+  // Slaat de huidige notitie op en opent daarna het gekozen GitHub-bestand.
   async function openFile(fileItem, element) {
 
     // Elke open-actie krijgt een volgnummer om snelle opeenvolgende klikken goed af te handelen.
@@ -886,7 +1065,7 @@ img { max-width: 100%; height: auto; }
     // Bewaar eerst de vorige notitie; bij een extern wijzigingsconflict vraagt Atelier om bevestiging.
     if (currentFile && !isLoadingFile && !await saveCurrentFile()) {
       if (!currentFile?.externalConflict || !confirm(
-        'Deze notitie is buiten Atelier gewijzigd. Open de versie van de lokale map en verwerp de niet-opgeslagen tekst in Atelier?'
+        'Deze notitie kon niet worden opgeslagen. Open de versie uit GitHub en verwerp de niet-opgeslagen tekst in Atelier?'
       )) return;
     }
     if (requestSequence !== openRequestSequence) return;
@@ -896,16 +1075,16 @@ img { max-width: 100%; height: auto; }
       document.querySelectorAll('.tree-item').forEach(el => el.classList.remove('active'));
       element.classList.add('active');
 
-      // Lees de HTML rechtstreeks uit de gekozen lokale map.
-      const data = await readLocalDocument(fileItem);
+      const data = await readGithubDocument(fileItem);
       if (requestSequence !== openRequestSequence) return;
 
       currentFile = {
         id: fileItem.id,
         name: data.name || fileItem.name,
-        handle: fileItem.handle,
-        lastModified: data.lastModified,
-        size: data.size
+        path: fileItem.path,
+        parentPath: fileItem.parentPath,
+        sha: fileItem.sha,
+        lastSavedHtml: data.rawHtml
       };
 
       if (data.theme) {
@@ -935,9 +1114,9 @@ img { max-width: 100%; height: auto; }
     }
   }
 
-  // Maakt een nieuwe lokale HTML-notitie aan in de gekozen map.
-  async function createLocalNote(directoryHandle, parentPath = '') {
-    if (!directoryHandle) return;
+  // Maakt een nieuwe HTML-notitie aan in de opgegeven GitHub-map.
+  async function createGithubNote(parentPath = '') {
+    if (!githubConfig) return;
     const rawName = await showInputDialog({
       title: 'Nieuwe notitie',
       description: 'Kies een naam voor het HTML-bestand.',
@@ -951,30 +1130,32 @@ img { max-width: 100%; height: auto; }
     if (!fileName) return;
 
     try {
-      const created = await createUniqueFileHandle(directoryHandle, fileName);
-      await writeLocalDocument(created.handle, '<p><br></p>', getCurrentTheme(), created.name);
-      await refreshLocalFileTree();
+      const created = createUniqueGithubFilePath(parentPath, fileName);
+      const sha = await githubWriteFile(created.path,
+        makeHtmlDocument(created.name, '<p><br></p>', getCurrentTheme()),
+        `Notitie aangemaakt: ${created.path}`);
+      await refreshGithubFileTree();
       expandTreePath(parentPath);
       const fileItem = {
-        id: `${parentPath}${created.name}`,
+        id: created.path,
+        path: created.path,
         parentPath,
-        parentHandle: directoryHandle,
         name: created.name,
-        handle: created.handle
+        sha
       };
       const fileElement = Array.from(fileTree.querySelectorAll('.tree-item'))
         .find(item => item.dataset.fileId === fileItem.id);
-      if (!fileElement) throw new Error('De nieuwe notitie staat niet in de lokale bestandslijst.');
+      if (!fileElement) throw new Error('De nieuwe notitie staat niet in de GitHub-bestandslijst.');
       await openFile(fileItem, fileElement);
     } catch (error) {
-      console.error('Kon de lokale notitie niet aanmaken:', error);
-      alert('Kon de lokale notitie niet aanmaken: ' + error.message);
+      console.error('Kon de GitHub-notitie niet aanmaken:', error);
+      alert('Kon de GitHub-notitie niet aanmaken: ' + error.message);
     }
   }
 
-  // Maakt een lege map aan in de gekozen map en ververst daarna de lijst.
-  async function createLocalFolder(directoryHandle, parentPath = '') {
-    if (!directoryHandle) return;
+  // Maakt een lege map aan in de opgegeven GitHub-map en ververst daarna de lijst.
+  async function createFolderInPath(parentPath = '') {
+    if (!githubConfig) return;
     const rawName = await showInputDialog({
       title: 'Nieuwe map',
       description: 'Kies een naam voor de map.',
@@ -985,19 +1166,19 @@ img { max-width: 100%; height: auto; }
     if (rawName === null) return;
 
     try {
-      const created = await createUniqueDirectoryHandle(directoryHandle, rawName);
-      await refreshLocalFileTree();
+      const created = await createGithubFolder(parentPath, rawName);
+      await refreshGithubFileTree();
       expandTreePath(parentPath);
       saveStatus.textContent = `Map “${created.name}” aangemaakt in “${parentPath || 'de hoofdmap'}”.`;
     } catch (error) {
-      console.error('Kon de lokale map niet aanmaken:', error);
-      alert('Kon de lokale map niet aanmaken: ' + error.message);
+      console.error('Kon de GitHub-map niet aanmaken:', error);
+      alert('Kon de GitHub-map niet aanmaken: ' + error.message);
     }
   }
 
   // De vaste knoppen maken nieuwe items in de hoofdmap.
-  btnNewFile.addEventListener('click', () => createLocalNote(localDirectoryHandle));
-  btnNewFolder.addEventListener('click', () => createLocalFolder(localDirectoryHandle));
+  btnNewFile.addEventListener('click', () => createGithubNote());
+  btnNewFolder.addEventListener('click', () => createFolderInPath());
 
   // Sluit het menu zodra er buiten wordt geklikt of Escape wordt ingedrukt.
   function closeFileContextMenu() {
@@ -1015,7 +1196,7 @@ img { max-width: 100%; height: auto; }
 
   // Toont acties voor de aangeklikte map, notitie of hoofdmap.
   fileTree.addEventListener('contextmenu', event => {
-    if (!localDirectoryHandle) return;
+    if (!githubConfig) return;
     event.preventDefault();
     const clickedElement = event.target instanceof Element ? event.target : event.target.parentElement;
     const fileElement = clickedElement.closest('.tree-item[data-file-id]');
@@ -1023,12 +1204,12 @@ img { max-width: 100%; height: auto; }
 
     if (fileElement) {
       const item = fileElement.fileItem;
-      contextMenuTarget = { directoryHandle: item.parentHandle, path: item.parentPath, folderItem: null };
+      contextMenuTarget = { path: item.parentPath, folderItem: null };
     } else if (folderElement) {
       const item = folderElement.directoryItem;
-      contextMenuTarget = { directoryHandle: item.handle, path: item.path, folderItem: item };
+      contextMenuTarget = { path: item.path, folderItem: item };
     } else {
-      contextMenuTarget = { directoryHandle: localDirectoryHandle, path: '', folderItem: null };
+      contextMenuTarget = { path: '', folderItem: null };
     }
 
     contextFolderColor.hidden = !contextMenuTarget.folderItem;
@@ -1040,16 +1221,16 @@ img { max-width: 100%; height: auto; }
     fileContextMenu.style.top = `${Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight - 8))}px`;
   });
 
-  // Voert de twee aanmaakacties uit in de map waarop rechts is geklikt.
+  // Voert aanmaakacties uit in de map waarop rechts is geklikt.
   contextNewFile.addEventListener('click', () => {
     const target = contextMenuTarget;
     closeFileContextMenu();
-    if (target) createLocalNote(target.directoryHandle, target.path);
+    if (target) createGithubNote(target.path);
   });
   contextNewFolder.addEventListener('click', () => {
     const target = contextMenuTarget;
     closeFileContextMenu();
-    if (target) createLocalFolder(target.directoryHandle, target.path);
+    if (target) createFolderInPath(target.path);
   });
 
   // Opent de kleurkiezer en vult de huidige kleur van de map in.
@@ -1089,7 +1270,7 @@ img { max-width: 100%; height: auto; }
   contextFolderColorPicker.addEventListener('change', () => saveFolderColor(normalizeHex(contextFolderColorPicker.value)));
   contextFolderColorReset.addEventListener('click', () => saveFolderColor(null));
 
-  // Schrijft of verwijdert het verborgen instellingenbestand van de aangeklikte map.
+  // Schrijft of verwijdert de verborgen mapkleur-instelling in GitHub.
   async function saveFolderColor(color) {
     const target = contextMenuTarget;
     if (!target?.folderItem) return;
@@ -1104,28 +1285,17 @@ img { max-width: 100%; height: auto; }
       if (color) {
         contextFolderColorPicker.value = color;
         contextFolderColorHex.value = color;
-        const settingsHandle = await target.folderItem.handle.getFileHandle('.atelier-folder.json', { create: true });
-        const writable = await settingsHandle.createWritable();
-        try {
-          await writable.write(JSON.stringify({ color }));
-          await writable.close();
-        } catch (error) {
-          try {
-            await writable.abort();
-          } catch (abortError) {
-            console.error('Het tijdelijke mapkleur-bestand kon niet worden opgeruimd:', abortError);
-          }
-          throw error;
-        }
+        const path = `${target.folderItem.path}.atelier-folder.json`;
+        const sha = githubTreePaths.get(path)?.sha || null;
+        await githubWriteFile(path, JSON.stringify({ color }), `Mapkleur ingesteld: ${target.folderItem.path}`, sha);
       } else {
-        try {
-          await target.folderItem.handle.removeEntry('.atelier-folder.json');
-        } catch (error) {
-          if (error.name !== 'NotFoundError') throw error;
-        }
+        const path = `${target.folderItem.path}.atelier-folder.json`;
+        const sha = githubTreePaths.get(path)?.sha;
+        if (sha) await githubDeleteFile(path, sha, `Mapkleur verwijderd: ${target.folderItem.path}`);
       }
 
-      await refreshLocalFileTree();
+      target.folderItem.color = color;
+      await refreshGithubFileTree();
       saveStatus.textContent = color
         ? `Mapkleur opgeslagen: ${color}`
         : 'De standaardkleur van de map is hersteld.';
@@ -1167,7 +1337,7 @@ img { max-width: 100%; height: auto; }
   // Koppel de deelknop aan het maken van een losse Google Doc.
   btnExportDoc.addEventListener('click', exportCurrentFileToGoogleDocs);
 
-  // Slaat eerst de lokale notitie op en maakt daarna een deelbare Google Docs-kopie.
+  // Slaat eerst de GitHub-notitie op en maakt daarna een deelbare Google Docs-kopie.
   async function exportCurrentFileToGoogleDocs() {
     if (!currentFile) return;
     btnExportDoc.disabled = true;
@@ -1180,7 +1350,7 @@ img { max-width: 100%; height: auto; }
     };
     try {
       if (!await saveCurrentFile()) {
-        throw new Error('De lokale notitie kon niet worden opgeslagen; Google Docs-export is afgebroken.');
+        throw new Error('De GitHub-notitie kon niet worden opgeslagen; Google Docs-export is afgebroken.');
       }
       const created = await googleDocsRequest({ action: 'create', name: title });
       await googleDocsRequest({
@@ -1205,14 +1375,29 @@ img { max-width: 100%; height: auto; }
     }
   }
 
-  // --- 3. AUTOMATISCH OPSLAAN NAAR DE LOKALE MAP ---
+  // --- 3. AUTOMATISCH OPSLAAN NAAR GITHUB ---
   // Slaat de editorinhoud op; meerdere verzoeken worden netjes achter elkaar uitgevoerd.
   async function saveCurrentFile() {
     if (!currentFile || isLoadingFile) return false;
     const file = currentFile;
     const theme = getCurrentTheme();
     const bodyHtml = editor.innerHTML;
-    const request = () => saveLocalFile(file, bodyHtml, theme, file.name);
+    const savedHtml = makeHtmlDocument(file.name, bodyHtml, theme);
+    const request = async () => {
+      if (savedHtml === file.lastSavedHtml) return;
+      try {
+        file.sha = await githubWriteFile(file.path, savedHtml,
+          `Notitie bijgewerkt: ${file.path}`, file.sha);
+        file.lastSavedHtml = savedHtml;
+        file.externalConflict = false;
+      } catch (error) {
+        if (error.status === 409) {
+          error.name = 'ExternalModificationError';
+          error.message = 'Deze notitie is op GitHub gewijzigd vanaf een ander apparaat. Herlaad de notitie voordat je opnieuw opslaat.';
+        }
+        throw error;
+      }
+    };
     // De volgende save wacht tot de vorige klaar is, om overschrijven te voorkomen.
     const pendingSave = saveQueue.then(request);
     saveQueue = pendingSave.catch(() => { });
@@ -1220,7 +1405,7 @@ img { max-width: 100%; height: auto; }
     try {
       await pendingSave;
       if (currentFile?.id === file.id) {
-        saveStatus.textContent = 'Lokaal opgeslagen';
+        saveStatus.textContent = 'Opgeslagen in GitHub';
       }
       return true;
     } catch (err) {
@@ -1353,7 +1538,7 @@ img { max-width: 100%; height: auto; }
       }
     });
     clearTimeout(saveTimeout);
-    saveTimeout = setTimeout(saveCurrentFile, 600);
+    saveTimeout = setTimeout(saveCurrentFile, githubConfig ? 1500 : 600);
   });
 
   // --- 4. TEKSTOPMAAK, LINKS & TOOLBARS ---
@@ -2205,7 +2390,7 @@ img { max-width: 100%; height: auto; }
   fontSizeDec.addEventListener('mousedown', event => event.preventDefault());
   fontSizeInc.addEventListener('mousedown', event => event.preventDefault());
 
-  // Kleurkiezers passen de kleur direct toe en plannen daarna een lokale opslag.
+  // Kleurkiezers passen de kleur direct toe en plannen daarna het opslaan van de notitie.
   bgPicker.addEventListener('input', (e) => {
     updateBgColor(e.target.value.toUpperCase());
     scheduleSaveCurrentFile();
@@ -2400,11 +2585,11 @@ img { max-width: 100%; height: auto; }
     fontBeforeOpen = fontValue;
   }
 
-  // Stelt autosave 0,6 seconde uit zodat niet bij elke toetsaanslag een bestand wordt geschreven.
+  // Wacht met opslaan tot je pauzeert; GitHub krijgt zo geen commit per snelle toetsaanslag.
   // Annuleert een eerdere timer en plant één nieuwe autosave.
   function scheduleSaveCurrentFile() {
     clearTimeout(saveTimeout);
-    saveTimeout = setTimeout(saveCurrentFile, 600);
+    saveTimeout = setTimeout(saveCurrentFile, githubConfig ? 1500 : 600);
   }
 
   // Herstelt persoonlijke kleuren en lettertype die in deze browser zijn bewaard.

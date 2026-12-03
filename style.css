@@ -274,6 +274,27 @@ body {
     letter-spacing: 0.05em;
 }
 
+.folder-add-button {
+    margin-left: auto;
+    min-width: 28px;
+    min-height: 28px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+    opacity: 0.65;
+}
+
+.folder-add-button:hover,
+.folder-add-button:focus-visible {
+    background: color-mix(in srgb, var(--text-color) 10%, transparent);
+    opacity: 1;
+}
+
 .tree-folder.has-folder-color > .folder-row .folder-icon,
 .tree-folder.has-folder-color > .folder-row .folder-name {
     color: var(--folder-color);
@@ -310,6 +331,10 @@ body {
 .file-sidebar-footer .secondary-btn {
     flex: none;
     width: 100%;
+}
+
+#btn-disconnect-github[hidden] {
+    display: none;
 }
 
 .file-context-menu {
