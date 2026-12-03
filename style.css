@@ -376,6 +376,10 @@ body {
     background: color-mix(in srgb, var(--text-color) 8%, transparent);
 }
 
+.file-context-menu > button.danger {
+    color: #c62828;
+}
+
 .folder-color-controls {
     display: flex;
     flex-direction: column;
