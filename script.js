@@ -61,6 +61,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const appDialogSubmit = document.getElementById('app-dialog-submit');
   let resolveAppDialog = null;
   let validateAppDialogInput = null;
+  let appDialogMode = 'input';
   let appDialogPreviousFocus = null;
   document.body.appendChild(fileContextMenu);
 
@@ -138,32 +139,55 @@ document.addEventListener('DOMContentLoaded', async () => {
     resolveAppDialog = null;
     validateAppDialogInput = null;
     appDialogBackdrop.hidden = true;
+    appDialogInput.value = '';
+    appDialogInput.type = 'text';
+    appDialogInput.placeholder = '';
     resolve(value);
     if (appDialogPreviousFocus?.isConnected) appDialogPreviousFocus.focus();
     appDialogPreviousFocus = null;
   }
 
-  // Toont een invoerveld dat de kleuren en knoppen van Atelier gebruikt.
   function showInputDialog(options) {
+    return openAppDialog(options, 'input');
+  }
+
+  function showAppAlert(options) {
+    return openAppDialog({ submitLabel: 'OK', ...options }, 'alert');
+  }
+
+  function showAppConfirm(options) {
+    return openAppDialog({ submitLabel: 'Bevestigen', ...options }, 'confirm')
+      .then(result => result === true);
+  }
+
+  function openAppDialog(options, mode) {
     if (resolveAppDialog) closeAppDialog(null);
     return new Promise(resolve => {
       resolveAppDialog = resolve;
+      appDialogMode = mode;
       validateAppDialogInput = options.validate || null;
       appDialogPreviousFocus = document.activeElement;
       appDialogTitle.textContent = options.title;
       appDialogDescription.textContent = options.description || '';
       appDialogDescription.hidden = !options.description;
-      appDialogLabel.textContent = options.label;
+      appDialogLabel.textContent = options.label || '';
+      appDialogLabel.hidden = mode !== 'input';
       appDialogInput.type = options.type || 'text';
       appDialogInput.inputMode = options.inputMode || 'text';
-      appDialogInput.value = String(options.value ?? '');
+      appDialogInput.value = mode === 'input' ? String(options.value ?? '') : '';
       appDialogInput.placeholder = options.placeholder || '';
+      appDialogInput.hidden = mode !== 'input';
       appDialogSubmit.textContent = options.submitLabel || 'Bevestigen';
+      appDialogCancel.hidden = mode === 'alert';
       appDialogError.textContent = '';
       appDialogError.hidden = true;
       appDialogBackdrop.hidden = false;
-      appDialogInput.focus();
-      appDialogInput.select();
+      if (mode === 'input') {
+        appDialogInput.focus();
+        appDialogInput.select();
+      } else {
+        appDialogSubmit.focus();
+      }
     });
   }
 
@@ -177,7 +201,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       appDialogInput.focus();
       return;
     }
-    closeAppDialog(appDialogInput.value);
+    closeAppDialog(appDialogMode === 'input' ? appDialogInput.value : true);
   });
   appDialogCancel.addEventListener('click', () => closeAppDialog(null));
   appDialogBackdrop.addEventListener('click', event => {
@@ -185,13 +209,19 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   appDialogForm.addEventListener('keydown', event => {
     if (event.key !== 'Tab') return;
-    const focusable = [appDialogInput, appDialogCancel, appDialogSubmit];
-    if (event.shiftKey && document.activeElement === focusable[0]) {
+    const focusable = [appDialogInput, appDialogCancel, appDialogSubmit]
+      .filter(element => !element.hidden && !element.disabled);
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (focusable.length === 1) {
       event.preventDefault();
-      focusable[focusable.length - 1].focus();
-    } else if (!event.shiftKey && document.activeElement === focusable[focusable.length - 1]) {
+      first.focus();
+    } else if (event.shiftKey && document.activeElement === first) {
       event.preventDefault();
-      focusable[0].focus();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
     }
   });
 
@@ -509,8 +539,13 @@ img { max-width: 100%; height: auto; }
     if (sourceIndex < 0) throw new Error('De notitie staat niet meer in de huidige bestandenlijst.');
 
     const isCurrentFile = currentFile?.id === fileItem.id;
+    if (isCurrentFile && isLoadingFile) {
+      throw new Error('De notitie wordt nog geladen. Wacht tot het laden klaar is en probeer opnieuw.');
+    }
     if (isCurrentFile && !await saveCurrentFile()) {
-      throw new Error('De geopende notitie kon niet veilig worden opgeslagen; de verplaatsing is afgebroken.');
+      const reason = currentFile?.saveError;
+      throw new Error(`De geopende notitie kon niet worden opgeslagen${reason ? `: ${reason}` : ''}; `
+        + 'de verplaatsing is afgebroken.');
     }
 
     const sourceSha = isCurrentFile ? currentFile.sha : fileItem.sha;
@@ -589,7 +624,10 @@ img { max-width: 100%; height: auto; }
       saveStatus.textContent = `Notitie “${fileItem.name}” definitief verwijderd.`;
     } catch (error) {
       console.error('Kon de GitHub-notitie niet verwijderen:', error);
-      alert(`Notitie verwijderen is mislukt: ${error.message}`);
+      await showAppAlert({
+        title: 'Notitie verwijderen mislukt',
+        description: error.message
+      });
     }
   }
 
@@ -748,7 +786,11 @@ img { max-width: 100%; height: auto; }
     if (token === null) return;
 
     if (currentFile && !await saveCurrentFile()) {
-      alert('De huidige notitie kon niet worden opgeslagen. Los dat eerst op voordat je van repository wisselt.');
+      await showAppAlert({
+        title: 'Notitie niet opgeslagen',
+        description: currentFile.saveError
+          || 'Los het opslagprobleem op voordat je van repository wisselt.'
+      });
       return;
     }
 
@@ -772,23 +814,36 @@ img { max-width: 100%; height: auto; }
         }
       }
       console.error('Kon geen verbinding maken met GitHub:', error);
-      alert(`GitHub koppelen is mislukt: ${error.message}`);
+      await showAppAlert({
+        title: 'GitHub koppelen mislukt',
+        description: error.message
+      });
     }
   }
 
   btnConnectGithub.addEventListener('click', () => {
     connectGithub().catch(error => {
       console.error('GitHub-instellingen konden niet worden geopend:', error);
-      alert(`GitHub-instellingen konden niet worden geopend: ${error.message}`);
+      showAppAlert({
+        title: 'GitHub-instellingen niet geopend',
+        description: error.message
+      });
     });
   });
 
   btnDisconnectGithub.addEventListener('click', async () => {
     if (currentFile && !await saveCurrentFile()) {
-      alert('De huidige notitie kon niet worden opgeslagen. De koppeling blijft actief.');
+      await showAppAlert({
+        title: 'Notitie niet opgeslagen',
+        description: currentFile.saveError || 'De GitHub-koppeling blijft actief.'
+      });
       return;
     }
-    if (!confirm('GitHub ontkoppelen op dit apparaat? De notities blijven in GitHub staan.')) return;
+    if (!await showAppConfirm({
+      title: 'GitHub ontkoppelen?',
+      description: 'De notities blijven in GitHub staan. Alleen de koppeling op dit apparaat wordt verwijderd.',
+      submitLabel: 'Ontkoppelen'
+    })) return;
     localStorage.removeItem(GITHUB_CONFIG_KEY);
     githubConfig = null;
     savedGithubRepository = '';
@@ -948,7 +1003,10 @@ img { max-width: 100%; height: auto; }
             await moveGithubFile(fileToMove, item.path);
           } catch (error) {
             console.error('Kon de notitie niet verplaatsen:', error);
-            alert('Kon de notitie niet verplaatsen: ' + error.message);
+            await showAppAlert({
+              title: 'Notitie niet verplaatst',
+              description: error.message
+            });
           }
         });
 
@@ -1012,9 +1070,11 @@ img { max-width: 100%; height: auto; }
 
     // Bewaar eerst de vorige notitie; bij een extern wijzigingsconflict vraagt Atelier om bevestiging.
     if (currentFile && !isLoadingFile && !await saveCurrentFile()) {
-      if (!currentFile?.externalConflict || !confirm(
-        'Deze notitie kon niet worden opgeslagen. Open de versie uit GitHub en verwerp de niet-opgeslagen tekst in Atelier?'
-      )) return;
+      if (!currentFile?.externalConflict || !await showAppConfirm({
+        title: 'GitHub-versie openen?',
+        description: 'Deze notitie kon niet worden opgeslagen. De versie uit GitHub openen verwerpt de niet-opgeslagen tekst in Atelier.',
+        submitLabel: 'Open GitHub-versie'
+      })) return;
     }
     if (requestSequence !== openRequestSequence) return;
     isLoadingFile = true;
@@ -1056,7 +1116,10 @@ img { max-width: 100%; height: auto; }
       if (requestSequence !== openRequestSequence) return;
       console.error('Fout bij openen van bestand:', err);
       saveStatus.textContent = err.message;
-      alert('Kon bestand niet openen: ' + err.message);
+      await showAppAlert({
+        title: 'Bestand niet geopend',
+        description: err.message
+      });
     } finally {
       if (requestSequence === openRequestSequence) isLoadingFile = false;
     }
@@ -1097,7 +1160,10 @@ img { max-width: 100%; height: auto; }
       await openFile(fileItem, fileElement);
     } catch (error) {
       console.error('Kon de GitHub-notitie niet aanmaken:', error);
-      alert('Kon de GitHub-notitie niet aanmaken: ' + error.message);
+      await showAppAlert({
+        title: 'Notitie niet aangemaakt',
+        description: error.message
+      });
     }
   }
 
@@ -1130,7 +1196,10 @@ img { max-width: 100%; height: auto; }
       saveStatus.textContent = `Map “${created.name}” aangemaakt in “${parentPath || 'de hoofdmap'}”.`;
     } catch (error) {
       console.error('Kon de GitHub-map niet aanmaken:', error);
-      alert('Kon de GitHub-map niet aanmaken: ' + error.message);
+      await showAppAlert({
+        title: 'Map niet aangemaakt',
+        description: error.message
+      });
     }
   }
 
@@ -1222,7 +1291,10 @@ img { max-width: 100%; height: auto; }
   contextFolderColorHex.addEventListener('change', () => {
     const color = normalizeHex(contextFolderColorHex.value);
     if (!color) {
-      alert('Vul een geldige HEX-kleur in, bijvoorbeeld #5F85FF.');
+      showAppAlert({
+        title: 'Ongeldige kleur',
+        description: 'Vul een geldige HEX-kleur in, bijvoorbeeld #5F85FF.'
+      });
       const savedColor = contextMenuTarget?.folderItem?.color || '#874800';
       contextFolderColorPicker.value = savedColor;
       contextFolderColorHex.value = savedColor;
@@ -1240,7 +1312,10 @@ img { max-width: 100%; height: auto; }
     if (!target?.folderItem) return;
     color = color === null ? null : normalizeHex(String(color));
     if (color !== null && !color) {
-      alert('Vul een geldige HEX-kleur in, bijvoorbeeld #5F85FF.');
+      await showAppAlert({
+        title: 'Ongeldige kleur',
+        description: 'Vul een geldige HEX-kleur in, bijvoorbeeld #5F85FF.'
+      });
       contextFolderColorHex.focus();
       return;
     }
@@ -1268,7 +1343,10 @@ img { max-width: 100%; height: auto; }
     } catch (error) {
       console.error('Kon de mapkleur niet opslaan:', error);
       saveStatus.textContent = `Mapkleur opslaan mislukt: ${error.message}`;
-      alert('Kon de mapkleur niet opslaan: ' + error.message);
+      await showAppAlert({
+        title: 'Mapkleur niet opgeslagen',
+        description: error.message
+      });
     }
   }
 
@@ -1333,7 +1411,10 @@ img { max-width: 100%; height: auto; }
     } catch (err) {
       console.error('Google Docs-export is mislukt:', err);
       saveStatus.textContent = `Google Docs-export mislukt: ${err.message}`;
-      alert('Kon geen Google Doc maken: ' + err.message);
+      await showAppAlert({
+        title: 'Google Doc niet aangemaakt',
+        description: err.message
+      });
     } finally {
       btnExportDoc.disabled = !currentFile;
     }
@@ -1342,18 +1423,26 @@ img { max-width: 100%; height: auto; }
   // --- 3. AUTOMATISCH OPSLAAN NAAR GITHUB ---
   // Slaat de editorinhoud op; meerdere verzoeken worden netjes achter elkaar uitgevoerd.
   async function saveCurrentFile() {
-    if (!currentFile || isLoadingFile) return false;
+    if (!currentFile) return false;
+    if (isLoadingFile) {
+      currentFile.saveError = 'Wacht tot de notitie klaar is met laden.';
+      return false;
+    }
     const file = currentFile;
     const theme = getCurrentTheme();
     const bodyHtml = editor.innerHTML;
     const savedHtml = makeHtmlDocument(file.name, bodyHtml, theme);
     const request = async () => {
-      if (savedHtml === file.lastSavedHtml) return;
+      if (savedHtml === file.lastSavedHtml) {
+        file.saveError = null;
+        return;
+      }
       try {
         file.sha = await githubWriteFile(file.path, savedHtml,
           `Notitie bijgewerkt: ${file.path}`, file.sha);
         file.lastSavedHtml = savedHtml;
         file.externalConflict = false;
+        file.saveError = null;
       } catch (error) {
         if (error.status === 409) {
           error.name = 'ExternalModificationError';
@@ -1376,6 +1465,7 @@ img { max-width: 100%; height: auto; }
       console.error('Fout bij opslaan van notitie:', err);
       const message = err instanceof Error ? err.message : String(err);
       file.externalConflict = err.name === 'ExternalModificationError';
+      file.saveError = message;
       if (currentFile?.id === file.id) {
         saveStatus.textContent = `Opslaan mislukt: ${message}`;
       }
@@ -1895,7 +1985,10 @@ img { max-width: 100%; height: auto; }
     const selection = window.getSelection();
     const range = getSelectedRange();
     if (!range) {
-      alert('Selecteer eerst een woord of stukje tekst.');
+      showAppAlert({
+        title: 'Geen tekst geselecteerd',
+        description: 'Selecteer eerst een woord of stukje tekst.'
+      });
       return;
     }
 
@@ -1973,7 +2066,10 @@ img { max-width: 100%; height: auto; }
   function toggleHighlight() {
     const range = getSelectedRange();
     if (!range) {
-      alert('Selecteer eerst een woord of stukje tekst.');
+      showAppAlert({
+        title: 'Geen tekst geselecteerd',
+        description: 'Selecteer eerst een woord of stukje tekst.'
+      });
       return;
     }
     const node = range.commonAncestorContainer;
