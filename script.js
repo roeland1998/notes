@@ -28,6 +28,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // `getElementById` koppelt JavaScript aan bestaande elementen in index.html.
   const editor = document.getElementById('editor');
+  const canvasWorkspace = document.querySelector('.canvas-workspace');
   const wordCountDisplay = document.getElementById('word-count');
   const saveStatus = document.getElementById('save-status');
   const fileTree = document.getElementById('file-tree');
@@ -1334,6 +1335,23 @@ img { max-width: 100%; height: auto; }
   // Na typen telt Atelier woorden en wacht het even met opslaan tot je pauzeert.
   editor.addEventListener('input', () => {
     updateWordCount();
+    requestAnimationFrame(() => {
+      const selection = window.getSelection();
+      if (!selection?.focusNode || !editor.contains(selection.focusNode)) return;
+
+      const caret = document.createRange();
+      caret.setStart(selection.focusNode, selection.focusOffset);
+      caret.collapse(true);
+      const caretRect = caret.getBoundingClientRect();
+      const workspaceRect = canvasWorkspace.getBoundingClientRect();
+      const bottomMargin = 48;
+
+      if (caretRect.bottom > workspaceRect.bottom - bottomMargin) {
+        canvasWorkspace.scrollTop += caretRect.bottom - workspaceRect.bottom + bottomMargin;
+      } else if (caretRect.top < workspaceRect.top) {
+        canvasWorkspace.scrollTop -= workspaceRect.top - caretRect.top;
+      }
+    });
     clearTimeout(saveTimeout);
     saveTimeout = setTimeout(saveCurrentFile, 600);
   });

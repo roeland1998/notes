@@ -493,6 +493,7 @@ body {
 
 #editor {
     min-height: 60vh;
+    padding-bottom: 25vh;
     outline: none;
     font-family: var(--editor-font);
     font-size: var(--font-size-base);
