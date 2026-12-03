@@ -16,6 +16,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   let githubBranch = null;
   let githubTreePaths = new Map();
   let githubFolderPaths = new Set();
+  let githubFileTree = [];
   let folderContentSequence = 0;
   let currentFile = null;
   let draggedFile = null;
@@ -500,6 +501,13 @@ img { max-width: 100%; height: auto; }
 
   async function moveGithubFile(fileItem, targetPath) {
     if (fileItem.parentPath === targetPath) return;
+    const sourceItems = getGithubDirectoryItems(fileItem.parentPath);
+    const destinationItems = getGithubDirectoryItems(targetPath);
+    const sourceIndex = sourceItems.findIndex(item =>
+      item.kind === 'file' && item.path === fileItem.path
+    );
+    if (sourceIndex < 0) throw new Error('De notitie staat niet meer in de huidige bestandenlijst.');
+
     const isCurrentFile = currentFile?.id === fileItem.id;
     if (isCurrentFile && !await saveCurrentFile()) {
       throw new Error('De geopende notitie kon niet veilig worden opgeslagen; de verplaatsing is afgebroken.');
@@ -525,9 +533,29 @@ img { max-width: 100%; height: auto; }
       currentFile.sha = newSha;
     }
 
-    await refreshGithubFileTree();
+    const [movedFile] = sourceItems.splice(sourceIndex, 1);
+    Object.assign(movedFile, {
+      id: destination.path,
+      path: destination.path,
+      parentPath: targetPath,
+      name: destination.name,
+      sha: newSha
+    });
+    destinationItems.push(movedFile);
+    sortGithubItems(destinationItems);
+    renderGithubFileTree();
     expandTreePath(targetPath);
     saveStatus.textContent = `Notitie verplaatst naar “${targetPath || 'de hoofdmap'}”.`;
+  }
+
+  function getGithubDirectoryItems(path) {
+    let items = githubFileTree;
+    for (const name of path.split('/').filter(Boolean)) {
+      const directory = items.find(item => item.kind === 'directory' && item.name === name);
+      if (!directory) throw new Error(`De map “${name}” staat niet meer in de bestandenlijst.`);
+      items = directory.children;
+    }
+    return items;
   }
 
   async function collectGithubFiles() {
@@ -591,25 +619,31 @@ img { max-width: 100%; height: auto; }
       }
     }
 
-    const sortItems = items => {
-      items.sort((first, second) =>
-        first.kind === second.kind ? first.name.localeCompare(second.name) :
-          first.kind === 'directory' ? -1 : 1
-      );
-      items.forEach(item => {
-        if (item.kind === 'directory') sortItems(item.children);
-      });
-    };
-    sortItems(root);
+    sortGithubItems(root);
     return root;
   }
 
-  async function refreshGithubFileTree() {
-    renderFileTree(await collectGithubFiles());
+  function sortGithubItems(items) {
+    items.sort((first, second) =>
+      first.kind === second.kind ? first.name.localeCompare(second.name) :
+        first.kind === 'directory' ? -1 : 1
+    );
+    items.forEach(item => {
+      if (item.kind === 'directory') sortGithubItems(item.children);
+    });
+  }
+
+  function renderGithubFileTree() {
+    renderFileTree(githubFileTree);
     if (currentFile) {
       const activeFile = fileTree.querySelector(`[data-file-id="${CSS.escape(currentFile.id)}"]`);
       activeFile?.classList.add('active');
     }
+  }
+
+  async function refreshGithubFileTree() {
+    githubFileTree = await collectGithubFiles();
+    renderGithubFileTree();
   }
 
   // Doorzoekt de gekozen map en maakt een lijst van alle HTML-notities en submappen.
@@ -1167,7 +1201,17 @@ img { max-width: 100%; height: auto; }
 
     try {
       const created = await createGithubFolder(parentPath, rawName);
-      await refreshGithubFileTree();
+      const items = getGithubDirectoryItems(parentPath);
+      items.push({
+        kind: 'directory',
+        id: created.path,
+        path: created.path,
+        name: created.name,
+        color: null,
+        children: []
+      });
+      sortGithubItems(items);
+      renderGithubFileTree();
       expandTreePath(parentPath);
       saveStatus.textContent = `Map “${created.name}” aangemaakt in “${parentPath || 'de hoofdmap'}”.`;
     } catch (error) {
