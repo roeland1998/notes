@@ -12,6 +12,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // `let` is een waarde die later kan veranderen; `null` betekent hier: nog niets gekozen.
   let githubConfig = null;
+  let treeOrderStorageKey = '';
+  let treeOrderByParent = new Map();
   let savedGithubRepository = '';
   let githubBranch = null;
   let githubTreePaths = new Map();
@@ -19,13 +21,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   let githubFileTree = [];
   let folderContentSequence = 0;
   let currentFile = null;
-  let draggedFile = null;
+  let draggedTreeItem = null;
   let contextMenuTarget = null;
   let saveTimeout = null;
 
   // Deze wachtrij voert autosaves één voor één uit zodat ze elkaar niet overschrijven.
   let saveQueue = Promise.resolve();
   let isLoadingFile = false;
+  let isSavingFile = false;
 
   // Dit nummer zorgt dat een trage oude open-actie een nieuwere niet terugdraait.
   let openRequestSequence = 0;
@@ -33,6 +36,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   // `getElementById` koppelt JavaScript aan bestaande elementen in index.html.
   const editor = document.getElementById('editor');
   const canvasWorkspace = document.querySelector('.canvas-workspace');
+  const fileActivityIndicator = document.getElementById('file-activity-indicator');
+  const fileActivityMessage = document.getElementById('file-activity-message');
   const wordCountDisplay = document.getElementById('word-count');
   const saveStatus = document.getElementById('save-status');
   const fileTree = document.getElementById('file-tree');
@@ -44,6 +49,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const fileContextMenu = document.getElementById('file-context-menu');
   const contextNewFile = document.getElementById('context-new-file');
   const contextNewFolder = document.getElementById('context-new-folder');
+  const contextRenameItem = document.getElementById('context-rename-item');
   const contextDeleteFile = document.getElementById('context-delete-file');
   const contextFolderColor = document.getElementById('context-folder-color');
   const contextFolderColorControls = document.getElementById('context-folder-color-controls');
@@ -78,6 +84,21 @@ document.addEventListener('DOMContentLoaded', async () => {
   const fontSizeInc = document.getElementById('font-size-inc');
   const fontSizeDisplay = document.getElementById('font-size-display');
   let currentFontSize = 17;
+
+  function setFileActivity(message) {
+    const isBusy = Boolean(message);
+    fileActivityIndicator.hidden = !isBusy;
+    fileActivityMessage.textContent = message || '';
+    fileTree.classList.toggle('file-tree-busy', isBusy);
+    fileTree.setAttribute('aria-busy', String(isBusy));
+    btnNewFile.disabled = isBusy || !githubConfig;
+    btnNewFolder.disabled = isBusy || !githubConfig;
+    btnExportDoc.disabled = isBusy || !currentFile;
+    [contextNewFile, contextNewFolder, contextRenameItem, contextDeleteFile, contextFolderColor]
+      .forEach(button => {
+        button.disabled = isBusy;
+      });
+  }
 
   const leftSidebar = document.getElementById('left-sidebar');
   const rightSidebar = document.getElementById('right-sidebar');
@@ -506,6 +527,149 @@ img { max-width: 100%; height: auto; }
     githubTreePaths.delete(path);
   }
 
+  async function renameGithubItem(item, isDirectory, requestedName) {
+    const name = isDirectory ? safeDirectoryName(requestedName) : makeHtmlFilename(requestedName);
+    if (!name) throw new Error('Vul een geldige naam in.');
+
+    const oldPath = item.path;
+    const newPath = isDirectory
+      ? `${item.parentPath}${name}/`
+      : `${item.parentPath}${name}`;
+    if (newPath === oldPath) return;
+
+    const isCurrentFileAffected = currentFile && (isDirectory
+      ? currentFile.path.startsWith(oldPath)
+      : currentFile.id === item.id);
+    if (isCurrentFileAffected && isLoadingFile) {
+      throw new Error('De notitie wordt nog geladen. Wacht tot het laden klaar is en probeer opnieuw.');
+    }
+    if (isCurrentFileAffected && !await saveCurrentFile()) {
+      const reason = currentFile?.saveError;
+      throw new Error(`De geopende notitie kon niet worden opgeslagen${reason ? `: ${reason}` : ''}; `
+        + 'de naam is niet gewijzigd.');
+    }
+
+    const refPath = githubBranch.split('/').map(encodeURIComponent).join('/');
+    const ref = await githubRequest(
+      `/repos/${encodeURIComponent(githubConfig.owner)}/${encodeURIComponent(githubConfig.repo)}`
+        + `/git/ref/heads/${refPath}`
+    );
+    const parentCommit = await githubRequest(
+      `/repos/${encodeURIComponent(githubConfig.owner)}/${encodeURIComponent(githubConfig.repo)}`
+        + `/git/commits/${ref.object.sha}`
+    );
+    const tree = await githubRequest(
+      `/repos/${encodeURIComponent(githubConfig.owner)}/${encodeURIComponent(githubConfig.repo)}`
+        + `/git/trees/${parentCommit.tree.sha}?recursive=1`
+    );
+    if (tree.truncated) {
+      throw new Error('Deze repository bevat te veel bestanden om dit item veilig te hernoemen.');
+    }
+
+    const newTreePath = isDirectory ? newPath.slice(0, -1) : newPath;
+    const newPrefix = isDirectory ? newPath : newTreePath;
+    const hasConflict = tree.tree.some(entry =>
+      entry.path === newTreePath || (isDirectory && entry.path.startsWith(newPrefix))
+    );
+    if (hasConflict) throw new Error(`“${name}” bestaat al in deze map.`);
+
+    const subtreeEntries = tree.tree.filter(entry =>
+      isDirectory ? entry.path.startsWith(oldPath) : entry.path === oldPath
+    );
+    if (subtreeEntries.some(entry => entry.type !== 'blob' && entry.type !== 'tree')) {
+      throw new Error('Deze map bevat een GitHub-item dat niet veilig kan worden hernoemd.');
+    }
+    const entriesToRename = subtreeEntries.filter(entry => entry.type === 'blob');
+    if (!entriesToRename.length) throw new Error('Het item staat niet meer in de GitHub-bestandenlijst.');
+
+    const changes = entriesToRename.flatMap(entry => [
+      { path: entry.path, mode: entry.mode, type: 'blob', sha: null },
+      {
+        path: entry.path.replace(oldPath, isDirectory ? newPrefix : newTreePath),
+        mode: entry.mode,
+        type: 'blob',
+        sha: entry.sha
+      }
+    ]);
+    const treeResult = await githubRequest(
+      `/repos/${encodeURIComponent(githubConfig.owner)}/${encodeURIComponent(githubConfig.repo)}`
+        + '/git/trees',
+      {
+        method: 'POST',
+        body: JSON.stringify({ base_tree: parentCommit.tree.sha, tree: changes })
+      }
+    );
+    const newCommit = await githubRequest(
+      `/repos/${encodeURIComponent(githubConfig.owner)}/${encodeURIComponent(githubConfig.repo)}`
+        + '/git/commits',
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          message: isDirectory
+            ? `Map hernoemd: ${oldPath} naar ${newPath}`
+            : `Notitie hernoemd: ${oldPath} naar ${newPath}`,
+          tree: treeResult.sha,
+          parents: [ref.object.sha]
+        })
+      }
+    );
+    await githubRequest(
+      `/repos/${encodeURIComponent(githubConfig.owner)}/${encodeURIComponent(githubConfig.repo)}`
+        + `/git/refs/heads/${refPath}`,
+      {
+        method: 'PATCH',
+        body: JSON.stringify({ sha: newCommit.sha, force: false })
+      }
+    );
+
+    if (isCurrentFileAffected) {
+      const renamedPath = isDirectory
+        ? currentFile.path.replace(oldPath, newPrefix)
+        : newPath;
+      currentFile.id = renamedPath;
+      currentFile.path = renamedPath;
+      currentFile.name = renamedPath.split('/').at(-1);
+      if (isDirectory) {
+        currentFile.parentPath = currentFile.parentPath.replace(oldPath, newPrefix);
+      }
+    }
+
+    updateTreeOrderPaths(oldPath, isDirectory ? newPrefix : newPath, isDirectory);
+    try {
+      await refreshGithubFileTree();
+    } catch (error) {
+      throw new Error(
+        `De naam is gewijzigd op GitHub, maar de bestandenlijst kon niet worden ververst: ${error.message}`
+      );
+    }
+    saveStatus.textContent = isDirectory
+      ? `Map hernoemd naar “${name}”.`
+      : `Notitie hernoemd naar “${name}”.`;
+  }
+
+  function updateTreeOrderPaths(oldPath, newPath, isDirectory) {
+    const replacePath = path => {
+      if (isDirectory && path.startsWith(oldPath)) return `${newPath}${path.slice(oldPath.length)}`;
+      if (!isDirectory && path === oldPath) return newPath;
+      return path;
+    };
+    treeOrderByParent = new Map(
+      Array.from(treeOrderByParent, ([parentPath, itemIds]) => [
+        replacePath(parentPath),
+        itemIds.map(replacePath)
+      ])
+    );
+    try {
+      localStorage.setItem(treeOrderStorageKey, JSON.stringify(Object.fromEntries(treeOrderByParent)));
+    } catch (error) {
+      console.error('De nieuwe naam kon niet in de opgeslagen lijstvolgorde worden bijgewerkt:', error);
+      showAppAlert({
+        title: 'Volgorde niet bijgewerkt',
+        description: `De naam is gewijzigd, maar de opgeslagen lijstvolgorde kon niet worden bijgewerkt: ${error.message}`
+      });
+    }
+  }
+
   function createUniqueGithubFilePath(parentPath, fileName) {
     const stem = fileName.replace(/\.html$/i, '');
     for (let suffix = 1; suffix < 10000; suffix++) {
@@ -641,6 +805,18 @@ img { max-width: 100%; height: auto; }
     return items;
   }
 
+  function updateGithubFileSha(file) {
+    const pendingItems = [...githubFileTree];
+    while (pendingItems.length) {
+      const item = pendingItems.pop();
+      if (item.kind === 'file' && item.id === file.id) {
+        item.sha = file.sha;
+        return;
+      }
+      if (item.kind === 'directory') pendingItems.push(...item.children);
+    }
+  }
+
   async function collectGithubFiles() {
     const tree = await githubGetTree();
     githubTreePaths = new Map(tree.map(entry => [entry.path, { type: entry.type, sha: entry.sha }]));
@@ -661,6 +837,7 @@ img { max-width: 100%; height: auto; }
         kind: 'directory',
         id: `${path}/`,
         path: `${path}/`,
+        parentPath: parentPath ? `${parentPath}/` : '',
         name,
         color: null,
         children: []
@@ -707,13 +884,69 @@ img { max-width: 100%; height: auto; }
   }
 
   function sortGithubItems(items) {
-    items.sort((first, second) =>
-      first.kind === second.kind ? first.name.localeCompare(second.name) :
-        first.kind === 'directory' ? -1 : 1
-    );
+    items.sort((first, second) => {
+      const savedOrder = treeOrderByParent.get(first.parentPath || '') || [];
+      const firstIndex = savedOrder.indexOf(first.id);
+      const secondIndex = savedOrder.indexOf(second.id);
+      if (firstIndex >= 0 || secondIndex >= 0) {
+        if (firstIndex < 0) return 1;
+        if (secondIndex < 0) return -1;
+        return firstIndex - secondIndex;
+      }
+      if (first.kind !== second.kind) return first.kind === 'file' ? -1 : 1;
+      return first.name.localeCompare(second.name);
+    });
     items.forEach(item => {
       if (item.kind === 'directory') sortGithubItems(item.children);
     });
+  }
+
+  function loadTreeOrder(config, branch) {
+    treeOrderStorageKey = `atelier_tree_order:${config.owner}/${config.repo}:${branch}`;
+    const savedOrder = JSON.parse(localStorage.getItem(treeOrderStorageKey) || '{}');
+    if (!savedOrder || typeof savedOrder !== 'object' || Array.isArray(savedOrder)
+      || Object.values(savedOrder).some(order =>
+        !Array.isArray(order) || order.some(id => typeof id !== 'string')
+      )) {
+      throw new Error('De opgeslagen volgorde van de bestandenlijst is ongeldig.');
+    }
+    treeOrderByParent = new Map(Object.entries(savedOrder));
+  }
+
+  function saveTreeOrder(parentPath, items) {
+    treeOrderByParent.set(parentPath, items.map(item => item.id));
+    localStorage.setItem(treeOrderStorageKey, JSON.stringify(Object.fromEntries(treeOrderByParent)));
+  }
+
+  function persistTreeOrder(parentPath, items) {
+    try {
+      saveTreeOrder(parentPath, items);
+    } catch (error) {
+      console.error('Kon de volgorde van de bestandenlijst niet opslaan:', error);
+      showAppAlert({
+        title: 'Volgorde niet opgeslagen',
+        description: error.message
+      });
+    }
+  }
+
+  function reorderGithubItem(draggedItem, targetItem, insertAfter) {
+    if (!draggedItem || !targetItem || draggedItem.parentPath !== targetItem.parentPath
+      || draggedItem.id === targetItem.id) return;
+    const siblings = getGithubDirectoryItems(draggedItem.parentPath);
+    const draggedIndex = siblings.findIndex(item => item.id === draggedItem.id);
+    const targetIndex = siblings.findIndex(item => item.id === targetItem.id);
+    if (draggedIndex < 0 || targetIndex < 0) return;
+    const [item] = siblings.splice(draggedIndex, 1);
+    const adjustedTargetIndex = siblings.findIndex(sibling => sibling.id === targetItem.id);
+    siblings.splice(adjustedTargetIndex + (insertAfter ? 1 : 0), 0, item);
+    persistTreeOrder(draggedItem.parentPath, siblings);
+    renderGithubFileTree();
+  }
+
+  function clearTreeDropStyles() {
+    fileTree.querySelectorAll('.drop-target, .drop-before, .drop-after')
+      .forEach(element => element.classList.remove('drop-target', 'drop-before', 'drop-after'));
   }
 
   function renderGithubFileTree() {
@@ -752,6 +985,7 @@ img { max-width: 100%; height: auto; }
     }
 
     githubBranch = repository.default_branch;
+    loadTreeOrder(config, githubBranch);
     await refreshGithubFileTree();
     editor.innerHTML = '';
     editor.setAttribute('contenteditable', 'false');
@@ -808,6 +1042,7 @@ img { max-width: 100%; height: auto; }
       setGithubConnectionUi(Boolean(previousConfig));
       if (previousConfig && previousBranch) {
         try {
+          loadTreeOrder(previousConfig, previousBranch);
           await refreshGithubFileTree();
         } catch (refreshError) {
           console.error('De vorige GitHub-bestandslijst kon niet worden hersteld:', refreshError);
@@ -850,6 +1085,8 @@ img { max-width: 100%; height: auto; }
     githubBranch = null;
     githubTreePaths.clear();
     githubFolderPaths.clear();
+    treeOrderStorageKey = '';
+    treeOrderByParent = new Map();
     currentFile = null;
     editor.innerHTML = '';
     editor.setAttribute('contenteditable', 'false');
@@ -922,9 +1159,10 @@ img { max-width: 100%; height: auto; }
   }
 
   // Maakt klikbare elementen voor mappen en notities, ook voor geneste submappen.
-  function buildTree(items, collapsedFolders = new Set()) {
+  function buildTree(items, collapsedFolders = new Set(), parentPath = '') {
     const container = document.createElement('div');
     container.className = 'folder-contents';
+    container.dataset.parentPath = parentPath;
 
     for (const item of items) {
       if (item.kind === 'directory') {
@@ -964,7 +1202,7 @@ img { max-width: 100%; height: auto; }
         addFolderButton.setAttribute('aria-label', `Maak een map in ${item.name}`);
         folderRow.append(folderToggle, folderIcon, folderName, addFolderButton);
 
-        const subContainer = buildTree(item.children || [], collapsedFolders);
+        const subContainer = buildTree(item.children || [], collapsedFolders, item.path);
         subContainer.id = folderContentsId;
         folderDiv.append(folderRow, subContainer);
 
@@ -983,30 +1221,64 @@ img { max-width: 100%; height: auto; }
           createFolderInPath(item.path);
         });
 
-        // De mapregel is een doel waar een gesleepte notitie naartoe kan.
+        folderRow.draggable = true;
+        folderRow.addEventListener('dragstart', event => {
+          if (event.target.closest('button')) {
+            event.preventDefault();
+            return;
+          }
+          draggedTreeItem = item;
+          folderDiv.classList.add('dragging');
+          event.dataTransfer.effectAllowed = 'move';
+          event.dataTransfer.setData('text/plain', item.id);
+        });
+        folderRow.addEventListener('dragend', () => {
+          draggedTreeItem = null;
+          folderDiv.classList.remove('dragging');
+          clearTreeDropStyles();
+        });
         folderRow.addEventListener('dragover', event => {
-          if (!draggedFile || draggedFile.parentPath === item.path) return;
+          if (!draggedTreeItem || draggedTreeItem.id === item.id) return;
+          const canMoveIntoFolder = draggedTreeItem.kind === 'file'
+            && draggedTreeItem.parentPath !== item.path;
+          const canReorder = draggedTreeItem.parentPath === item.parentPath;
+          if (!canMoveIntoFolder && !canReorder) return;
           event.preventDefault();
           event.dataTransfer.dropEffect = 'move';
-          folderDiv.classList.add('drop-target');
+          clearTreeDropStyles();
+          if (canMoveIntoFolder) {
+            folderDiv.classList.add('drop-target');
+          } else {
+            const bounds = folderRow.getBoundingClientRect();
+            folderDiv.classList.add(event.clientY > bounds.top + bounds.height / 2
+              ? 'drop-after' : 'drop-before');
+          }
         });
         folderRow.addEventListener('dragleave', event => {
-          if (!folderRow.contains(event.relatedTarget)) folderDiv.classList.remove('drop-target');
+          if (!folderRow.contains(event.relatedTarget)) {
+            folderDiv.classList.remove('drop-target', 'drop-before', 'drop-after');
+          }
         });
         folderRow.addEventListener('drop', async event => {
+          if (!draggedTreeItem) return;
           event.preventDefault();
-          folderDiv.classList.remove('drop-target');
-          const fileToMove = draggedFile;
-          if (!fileToMove || fileToMove.parentPath === item.path) return;
-
-          try {
-            await moveGithubFile(fileToMove, item.path);
-          } catch (error) {
-            console.error('Kon de notitie niet verplaatsen:', error);
-            await showAppAlert({
-              title: 'Notitie niet verplaatst',
-              description: error.message
-            });
+          const draggedItem = draggedTreeItem;
+          const canMoveIntoFolder = draggedItem.kind === 'file' && draggedItem.parentPath !== item.path;
+          const bounds = folderRow.getBoundingClientRect();
+          const insertAfter = event.clientY > bounds.top + bounds.height / 2;
+          clearTreeDropStyles();
+          if (canMoveIntoFolder) {
+            try {
+              await moveGithubFile(draggedItem, item.path);
+            } catch (error) {
+              console.error('Kon de notitie niet verplaatsen:', error);
+              await showAppAlert({
+                title: 'Notitie niet verplaatst',
+                description: error.message
+              });
+            }
+          } else {
+            reorderGithubItem(draggedItem, item, insertAfter);
           }
         });
 
@@ -1025,15 +1297,37 @@ img { max-width: 100%; height: auto; }
         fileName.textContent = item.name.replace(/\.html$/i, '');
         fileDiv.append(fileIcon, fileName);
         fileDiv.addEventListener('dragstart', event => {
-          draggedFile = item;
+          draggedTreeItem = item;
           fileDiv.classList.add('dragging');
           event.dataTransfer.effectAllowed = 'move';
           event.dataTransfer.setData('text/plain', item.id);
         });
         fileDiv.addEventListener('dragend', () => {
-          draggedFile = null;
+          draggedTreeItem = null;
           fileDiv.classList.remove('dragging');
-          fileTree.querySelectorAll('.drop-target').forEach(folder => folder.classList.remove('drop-target'));
+          clearTreeDropStyles();
+        });
+        fileDiv.addEventListener('dragover', event => {
+          if (!draggedTreeItem || draggedTreeItem.parentPath !== item.parentPath
+            || draggedTreeItem.id === item.id) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'move';
+          clearTreeDropStyles();
+          const bounds = fileDiv.getBoundingClientRect();
+          fileDiv.classList.add(event.clientY > bounds.top + bounds.height / 2
+            ? 'drop-after' : 'drop-before');
+        });
+        fileDiv.addEventListener('dragleave', event => {
+          if (!fileDiv.contains(event.relatedTarget)) {
+            fileDiv.classList.remove('drop-before', 'drop-after');
+          }
+        });
+        fileDiv.addEventListener('drop', event => {
+          if (!draggedTreeItem || draggedTreeItem.parentPath !== item.parentPath) return;
+          event.preventDefault();
+          const bounds = fileDiv.getBoundingClientRect();
+          reorderGithubItem(draggedTreeItem, item, event.clientY > bounds.top + bounds.height / 2);
+          clearTreeDropStyles();
         });
         fileDiv.addEventListener('click', () => {
 
@@ -1044,6 +1338,24 @@ img { max-width: 100%; height: auto; }
         container.appendChild(fileDiv);
       }
     }
+    container.addEventListener('dragover', event => {
+      if (event.target !== container || !draggedTreeItem
+        || draggedTreeItem.parentPath !== parentPath) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+    });
+    container.addEventListener('drop', event => {
+      if (event.target !== container || !draggedTreeItem
+        || draggedTreeItem.parentPath !== parentPath) return;
+      event.preventDefault();
+      const siblings = getGithubDirectoryItems(parentPath);
+      const draggedIndex = siblings.findIndex(item => item.id === draggedTreeItem.id);
+      if (draggedIndex < 0 || draggedIndex === siblings.length - 1) return;
+      const [movedItem] = siblings.splice(draggedIndex, 1);
+      siblings.push(movedItem);
+      persistTreeOrder(parentPath, siblings);
+      renderGithubFileTree();
+    });
     return container;
   }
 
@@ -1062,6 +1374,7 @@ img { max-width: 100%; height: auto; }
 
   // Slaat de huidige notitie op en opent daarna het gekozen GitHub-bestand.
   async function openFile(fileItem, element) {
+    if (isSavingFile || isLoadingFile) return;
 
     // Elke open-actie krijgt een volgnummer om snelle opeenvolgende klikken goed af te handelen.
     const requestSequence = ++openRequestSequence;
@@ -1078,6 +1391,8 @@ img { max-width: 100%; height: auto; }
     }
     if (requestSequence !== openRequestSequence) return;
     isLoadingFile = true;
+    editor.setAttribute('contenteditable', 'false');
+    setFileActivity('Notitie laden...');
 
     try {
       document.querySelectorAll('.tree-item').forEach(el => el.classList.remove('active'));
@@ -1108,6 +1423,7 @@ img { max-width: 100%; height: auto; }
       normalizeListMarkup(editor);
       normalizeImportedFormatting(editor);
       editor.setAttribute('contenteditable', 'true');
+      currentFile.lastSavedHtml = makeHtmlDocument(currentFile.name, editor.innerHTML, getCurrentTheme());
       btnExportDoc.disabled = false;
       saveStatus.textContent = '';
       updateWordCount();
@@ -1121,7 +1437,11 @@ img { max-width: 100%; height: auto; }
         description: err.message
       });
     } finally {
-      if (requestSequence === openRequestSequence) isLoadingFile = false;
+      if (requestSequence === openRequestSequence) {
+        isLoadingFile = false;
+        if (currentFile) editor.setAttribute('contenteditable', 'true');
+        setFileActivity(null);
+      }
     }
   }
 
@@ -1186,6 +1506,7 @@ img { max-width: 100%; height: auto; }
         kind: 'directory',
         id: created.path,
         path: created.path,
+        parentPath,
         name: created.name,
         color: null,
         children: []
@@ -1240,6 +1561,9 @@ img { max-width: 100%; height: auto; }
     }
 
     contextFolderColor.hidden = !contextMenuTarget.folderItem;
+    contextRenameItem.hidden = !contextMenuTarget.folderItem && !contextMenuTarget.fileItem;
+    contextRenameItem.textContent = contextMenuTarget.fileItem
+      ? 'Notitie hernoemen' : 'Map hernoemen';
     contextDeleteFile.hidden = !contextMenuTarget.fileItem;
     contextFolderColorControls.hidden = true;
     fileContextMenu.hidden = false;
@@ -1259,6 +1583,36 @@ img { max-width: 100%; height: auto; }
     const target = contextMenuTarget;
     closeFileContextMenu();
     if (target) createFolderInPath(target.path);
+  });
+  contextRenameItem.addEventListener('click', async () => {
+    const target = contextMenuTarget;
+    closeFileContextMenu();
+    const item = target?.fileItem || target?.folderItem;
+    if (!item) return;
+    const isDirectory = Boolean(target.folderItem);
+    const initialName = isDirectory ? item.name : item.name.replace(/\.html$/i, '');
+    const name = await showInputDialog({
+      title: isDirectory ? 'Map hernoemen' : 'Notitie hernoemen',
+      description: isDirectory
+        ? 'De volledige inhoud van de map wordt met de nieuwe naam verplaatst.'
+        : 'De notitie blijft in dezelfde map staan.',
+      label: isDirectory ? 'Nieuwe mapnaam' : 'Nieuwe notitienaam',
+      value: initialName,
+      validate: value => isDirectory
+        ? (value.trim() ? '' : 'Vul een mapnaam in.')
+        : (makeHtmlFilename(value) ? '' : 'Vul een geldige notitienaam in.')
+    });
+    if (name === null) return;
+
+    try {
+      await renameGithubItem(item, isDirectory, name);
+    } catch (error) {
+      console.error('Kon de naam niet wijzigen:', error);
+      await showAppAlert({
+        title: 'Naam wijzigen mislukt',
+        description: error.message
+      });
+    }
   });
   contextDeleteFile.addEventListener('click', () => {
     const fileItem = contextMenuTarget?.fileItem;
@@ -1437,9 +1791,12 @@ img { max-width: 100%; height: auto; }
         file.saveError = null;
         return;
       }
+      isSavingFile = true;
+      setFileActivity('Notitie opslaan...');
       try {
         file.sha = await githubWriteFile(file.path, savedHtml,
           `Notitie bijgewerkt: ${file.path}`, file.sha);
+        updateGithubFileSha(file);
         file.lastSavedHtml = savedHtml;
         file.externalConflict = false;
         file.saveError = null;
@@ -1449,6 +1806,9 @@ img { max-width: 100%; height: auto; }
           error.message = 'Deze notitie is op GitHub gewijzigd vanaf een ander apparaat. Herlaad de notitie voordat je opnieuw opslaat.';
         }
         throw error;
+      } finally {
+        isSavingFile = false;
+        if (!isLoadingFile) setFileActivity(null);
       }
     };
     // De volgende save wacht tot de vorige klaar is, om overschrijven te voorkomen.

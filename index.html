@@ -66,6 +66,7 @@
         <div id="file-context-menu" class="file-context-menu" role="menu" aria-label="Bestandsacties" hidden>
             <button type="button" id="context-new-file" role="menuitem">+ Nieuwe notitie</button>
             <button type="button" id="context-new-folder" role="menuitem">+ Nieuwe map</button>
+            <button type="button" id="context-rename-item" role="menuitem" hidden>Naam wijzigen</button>
             <button type="button" id="context-folder-color" role="menuitem" hidden>Mapkleur aanpassen</button>
             <button type="button" id="context-delete-file" class="danger" role="menuitem" hidden>
                 Notitie definitief verwijderen
@@ -93,6 +94,10 @@
 
     <!-- Midden Schrijfcanvas -->
     <main class="canvas-workspace">
+        <div id="file-activity-indicator" class="file-activity-indicator" role="status" aria-live="polite" hidden>
+            <span class="file-activity-spinner" aria-hidden="true"></span>
+            <span id="file-activity-message"></span>
+        </div>
         <nav class="mobile-toolbar" aria-label="Mobiele bediening">
             <button type="button" id="btn-mobile-files" aria-controls="left-sidebar" aria-expanded="false">Map</button>
             <button type="button" id="btn-mobile-format" aria-controls="right-sidebar"
