@@ -2295,24 +2295,47 @@ img { max-width: 100%; height: auto; }
   }
 
   function insertHorizontalRule() {
-    const existingRules = new Set(editor.querySelectorAll('hr'));
-    if (!document.execCommand('insertHorizontalRule', false, null)) {
-      throw new Error('Deze browser kan geen horizontale lijn invoegen.');
-    }
-    const insertedRule = Array.from(editor.querySelectorAll('hr'))
-      .find(rule => !existingRules.has(rule));
-    if (!insertedRule) throw new Error('De nieuwe horizontale lijn kon niet worden gevonden.');
+    const range = getEditorRange();
+    if (!range) throw new Error('Plaats de cursor in de notitie om een lijn in te voegen.');
 
-    insertedRule.removeAttribute('id');
-    const paragraph = document.createElement('p');
-    paragraph.appendChild(document.createElement('br'));
-    insertedRule.after(paragraph);
-    const range = document.createRange();
-    range.setStart(paragraph, 0);
-    range.collapse(true);
+    range.deleteContents();
+
+    const hr = document.createElement('hr');
+    const block = getClosestBlock(range.startContainer);
+
+    if (block !== editor && block.matches('h1, h2, h3')) {
+      const beforeRange = document.createRange();
+      beforeRange.selectNodeContents(block);
+      beforeRange.setEnd(range.startContainer, range.startOffset);
+      const beforeFragment = beforeRange.extractContents();
+
+      const beforeHeading = document.createElement(block.tagName.toLowerCase());
+      beforeHeading.appendChild(beforeFragment);
+
+      const afterParagraph = document.createElement('p');
+      while (block.firstChild) afterParagraph.appendChild(block.firstChild);
+      if (!afterParagraph.hasChildNodes()) afterParagraph.appendChild(document.createElement('br'));
+
+      const replacements = [];
+      if (beforeHeading.hasChildNodes() && beforeHeading.textContent) replacements.push(beforeHeading);
+      replacements.push(hr);
+      replacements.push(afterParagraph);
+      block.replaceWith(...replacements);
+    } else {
+      range.insertNode(hr);
+      const paragraph = document.createElement('p');
+      paragraph.appendChild(document.createElement('br'));
+      hr.after(paragraph);
+    }
+
+    const caretRange = document.createRange();
+    const followingParagraph = hr.nextElementSibling?.matches('p') ? hr.nextElementSibling : null;
+    if (followingParagraph) caretRange.setStart(followingParagraph, 0);
+    else caretRange.setStartAfter(hr);
+    caretRange.collapse(true);
     const selection = window.getSelection();
     selection.removeAllRanges();
-    selection.addRange(range);
+    selection.addRange(caretRange);
   }
 
   // Knoppen met data-block veranderen een regel in bijvoorbeeld H1 of H2.
@@ -2735,7 +2758,10 @@ img { max-width: 100%; height: auto; }
         segmentRange.setEnd(segment.node, segment.end);
         const span = document.createElement('span');
         span.className = targetClass;
-        span.appendChild(segmentRange.extractContents());
+        const extracted = segmentRange.extractContents();
+        removeThemeColorClasses(extracted);
+        normalizeImportedFormatting(extracted);
+        span.appendChild(extracted);
         segmentRange.insertNode(span);
         resultSegments[index] = {
           startNode: span.firstChild,
@@ -2803,25 +2829,29 @@ img { max-width: 100%; height: auto; }
     const accent = accentPicker.value.toUpperCase();
     const background = bgPicker.value.toUpperCase();
     const text = textPicker.value.toUpperCase();
-    root.querySelectorAll('span[style]').forEach(span => {
-      const inlineBackground = normalizeCssColor(span.style.backgroundColor);
-      const inlineColor = normalizeCssColor(span.style.color);
+    root.querySelectorAll('[style]').forEach(element => {
+      const inlineBackground = normalizeCssColor(element.style.backgroundColor);
+      const inlineColor = normalizeCssColor(element.style.color);
 
       if (inlineBackground === accent && inlineColor === background) {
-        span.classList.add('text-highlight');
-        span.style.removeProperty('background-color');
-        span.style.removeProperty('color');
+        element.classList.add('text-highlight');
+        element.style.removeProperty('background-color');
+        element.style.removeProperty('color');
       } else if (inlineBackground) {
-        span.style.removeProperty('background-color');
+        element.style.removeProperty('background-color');
       } else if (inlineColor === accent && !inlineBackground) {
-        span.classList.add('text-accent');
-        span.style.removeProperty('color');
+        element.classList.add('text-accent');
+        element.style.removeProperty('color');
       } else if (inlineColor === text && !inlineBackground) {
-        span.classList.add('text-theme-color');
-        span.style.removeProperty('color');
+        element.classList.add('text-theme-color');
+        element.style.removeProperty('color');
+      } else if (inlineColor && !inlineBackground) {
+        // Onbekende gekopieerde tekstkleuren worden omgezet naar de normale tekstkleur,
+        // zodat ze niet als oude accentkleur blijven hangen.
+        element.style.removeProperty('color');
       }
 
-      if (!span.style.cssText) span.removeAttribute('style');
+      if (!element.style.cssText) element.removeAttribute('style');
     });
   }
 
@@ -2832,6 +2862,46 @@ img { max-width: 100%; height: auto; }
       if (!span.className) span.removeAttribute('class');
     });
   }
+
+  // Behoud opmaak bij plakken, maar normaliseer gekopieerde tekstkleuren naar Atelier.
+  // Zo blijft een oude accentkleur niet als harde inline-opmaak aan een tekststuk hangen.
+  editor.addEventListener('paste', event => {
+    if (!event.clipboardData) return;
+    event.preventDefault();
+
+    const range = getEditorRange();
+    if (!range) return;
+    range.deleteContents();
+
+    const html = event.clipboardData.getData('text/html');
+    const container = document.createElement('div');
+    if (html) {
+      container.innerHTML = sanitizeNoteHtml(html);
+      normalizeImportedFormatting(container);
+    } else {
+      const text = event.clipboardData.getData('text/plain');
+      text.split(/\r?\n/).forEach((line, index, lines) => {
+        if (index > 0) container.appendChild(document.createElement('br'));
+        container.appendChild(document.createTextNode(line));
+      });
+    }
+
+    const fragment = document.createDocumentFragment();
+    let lastNode = null;
+    while (container.firstChild) {
+      lastNode = fragment.appendChild(container.firstChild);
+    }
+    range.insertNode(fragment);
+
+    const caret = document.createRange();
+    if (lastNode?.parentNode) caret.setStartAfter(lastNode);
+    else caret.setStart(range.startContainer, range.startOffset);
+    caret.collapse(true);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(caret);
+    saveCurrentFile();
+  });
 
   // Zet een CSS-kleur om naar #RRGGBB zodat kleuren betrouwbaar vergeleken kunnen worden.
   function normalizeCssColor(value) {
@@ -2848,7 +2918,75 @@ img { max-width: 100%; height: auto; }
   // De kleurknop kleurt geselecteerde tekst met de ingestelde accentkleur.
   const colorButton = document.getElementById('btn-color');
   colorButton.addEventListener('mousedown', (event) => event.preventDefault());
-  colorButton.addEventListener('click', () => wrapSelectedText('text-accent'));
+  colorButton.addEventListener('click', () => toggleTextAccent());
+
+  let textAccentTypingSpan = null;
+
+  function unwrapElementPreservingChildren(element) {
+    if (!element?.parentNode) return;
+    const parent = element.parentNode;
+    while (element.firstChild) parent.insertBefore(element.firstChild, element);
+    parent.removeChild(element);
+  }
+
+  function toggleTextAccentAtCaret() {
+    const range = getEditorRange();
+    if (!range || !range.collapsed) return false;
+
+    if (textAccentTypingSpan?.isConnected) {
+      const caretInsideTypingSpan = textAccentTypingSpan.contains(range.startContainer)
+        || textAccentTypingSpan === range.startContainer;
+      if (caretInsideTypingSpan) {
+        unwrapElementPreservingChildren(textAccentTypingSpan);
+        textAccentTypingSpan = null;
+        const caret = document.createRange();
+        caret.setStart(range.startContainer, range.startOffset);
+        caret.collapse(true);
+        const selection = window.getSelection();
+        selection.removeAllRanges();
+        selection.addRange(caret);
+        saveCurrentFile();
+        return true;
+      }
+    }
+
+    const currentWrapper = getColorWrapper(range.startContainer);
+    if (currentWrapper?.classList.contains('text-accent')) {
+      if (textAccentTypingSpan?.isConnected) {
+        unwrapElementPreservingChildren(textAccentTypingSpan);
+      }
+      textAccentTypingSpan = null;
+      currentWrapper.classList.remove('text-accent');
+      currentWrapper.classList.add('text-theme-color');
+      saveCurrentFile();
+      return true;
+    }
+
+    const span = document.createElement('span');
+    span.className = 'text-accent';
+    const zeroWidthText = document.createTextNode('\u200B');
+    span.appendChild(zeroWidthText);
+    range.insertNode(span);
+
+    const caret = document.createRange();
+    caret.setStart(zeroWidthText, 0);
+    caret.collapse(true);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(caret);
+    textAccentTypingSpan = span;
+    saveCurrentFile();
+    return true;
+  }
+
+  function toggleTextAccent() {
+    const range = getSelectedRange();
+    if (range) {
+      wrapSelectedText('text-accent');
+      return;
+    }
+    toggleTextAccentAtCaret();
+  }
 
   // Voorkom dat een werkbalkklik de selectie wist voordat de link/tabel-knop die kan gebruiken.
   const insertLinkButton = document.getElementById('btn-insert-link');
@@ -2876,8 +3014,40 @@ img { max-width: 100%; height: auto; }
 
   // Deze vlag onthoudt dat de gebruiker de bullet-sneltoets heeft ingedrukt.
   let listShortcutPending = false;
+  editor.addEventListener('beforeinput', event => {
+    if (event.inputType !== 'insertText' || !textAccentTypingSpan?.isConnected) return;
+    const range = getEditorRange();
+    if (!range?.collapsed) return;
+    if (!textAccentTypingSpan.contains(range.startContainer)
+      && textAccentTypingSpan !== range.startContainer) return;
+
+    const zeroWidthText = Array.from(textAccentTypingSpan.childNodes)
+      .find(node => node.nodeType === Node.TEXT_NODE && node.textContent === '\u200B');
+    if (!zeroWidthText) return;
+    zeroWidthText.remove();
+    const caret = document.createRange();
+    caret.setStart(textAccentTypingSpan, 0);
+    caret.collapse(true);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(caret);
+  });
+
   // Verwerk sneltoetsen voor bullets, koppen, markeren en inspringen.
   editor.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && textAccentTypingSpan?.isConnected) {
+      const range = getEditorRange();
+      if (range?.collapsed) {
+        const span = textAccentTypingSpan;
+        textAccentTypingSpan = null;
+        if (span.textContent === '\u200B' && span.childNodes.length === 1) {
+          unwrapElementPreservingChildren(span);
+        } else if (span.contains(range.startContainer) || span === range.startContainer) {
+          unwrapElementPreservingChildren(span);
+        }
+      }
+    }
+
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing) {
       const range = getEditorRange();
       const activeElement = range?.startContainer.nodeType === Node.TEXT_NODE
@@ -2932,7 +3102,14 @@ img { max-width: 100%; height: auto; }
       }
       if (shortcut === 'k') {
         e.preventDefault();
-        wrapSelectedText('text-accent');
+        toggleTextAccent();
+        return;
+      }
+      if (shortcut === 'l') {
+        e.preventDefault();
+        document.execCommand('insertUnorderedList', false, null);
+        normalizeListMarkup(editor);
+        saveCurrentFile();
         return;
       }
     }
@@ -3003,12 +3180,50 @@ img { max-width: 100%; height: auto; }
     return /^#[0-9A-Fa-f]{6}$/.test(hex) ? hex.toUpperCase() : null;
   }
 
+  function updateSelectionColors() {
+    const parseHex = value => {
+      const hex = String(value).replace('#', '');
+      return /^([0-9A-F]{6})$/i.test(hex)
+        ? [0, 2, 4].map(index => parseInt(hex.slice(index, index + 2), 16))
+        : [0, 0, 0];
+    };
+    const luminance = value => {
+      const channels = parseHex(value).map(channel => {
+        const normalized = channel / 255;
+        return normalized <= 0.03928
+          ? normalized / 12.92
+          : Math.pow((normalized + 0.055) / 1.055, 2.4);
+      });
+      return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+    };
+    const contrast = (a, b) => {
+      const lighter = Math.max(luminance(a), luminance(b));
+      const darker = Math.min(luminance(a), luminance(b));
+      return (lighter + 0.05) / (darker + 0.05);
+    };
+
+    const accent = safeThemeColor(accentPicker.value, '#5F85FF');
+    const candidates = [
+      safeThemeColor(bgPicker.value, '#FAF4EE'),
+      safeThemeColor(textPicker.value, '#874800'),
+      '#FFFFFF',
+      '#000000'
+    ];
+    const selectionText = candidates.reduce((best, candidate) =>
+      contrast(accent, candidate) > contrast(accent, best) ? candidate : best
+    );
+
+    document.documentElement.style.setProperty('--selection-bg', accent);
+    document.documentElement.style.setProperty('--selection-text', selectionText);
+  }
+
   // Past de achtergrond op de pagina aan en bewaart de kleur in de browser.
   function updateBgColor(color, updateInput = true) {
     document.documentElement.style.setProperty('--bg-color', color);
     bgPicker.value = color;
     if (updateInput) bgHex.value = color;
     localStorage.setItem('atelier_bg', color);
+    updateSelectionColors();
 
     const metaThemeColor = document.getElementById('theme-color-meta');
     if (metaThemeColor) {
@@ -3022,6 +3237,7 @@ img { max-width: 100%; height: auto; }
     textPicker.value = color;
     if (updateInput) textHex.value = color;
     localStorage.setItem('atelier_text', color);
+    updateSelectionColors();
   }
 
   // Past de accentkleur aan en onthoudt de keuze.
@@ -3030,6 +3246,7 @@ img { max-width: 100%; height: auto; }
     accentPicker.value = color;
     if (updateInput) accentHex.value = color;
     localStorage.setItem('atelier_accent', color);
+    updateSelectionColors();
   }
 
   // Verandert tekstgrootte; geselecteerde tekst krijgt een eigen grootte, anders de hele editor.

@@ -2,10 +2,22 @@
     --bg-color: #FAF4EE;
     --text-color: #874800;
     --accent-color: #5F85FF;
+    --selection-bg: #5F85FF;
+    --selection-text: #FAF4EE;
     --editor-font: 'Outfit', sans-serif;
     --ui-font: 'Google Sans', 'Inter', sans-serif;
     --font-size-base: 17px;
     --font-mono: 'JetBrains Mono', monospace;
+}
+
+::selection {
+    background: var(--selection-bg);
+    color: var(--selection-text);
+}
+
+::-moz-selection {
+    background: var(--selection-bg);
+    color: var(--selection-text);
 }
 
 .mobile-toolbar,
