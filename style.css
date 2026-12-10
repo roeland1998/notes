@@ -171,6 +171,8 @@ body {
     overflow-y: auto;
     display: flex;
     flex-direction: column;
+    align-items: stretch;
+    text-align: left;
     gap: 4px;
 }
 
@@ -334,8 +336,10 @@ body {
 .quick-access-list {
     display: flex;
     flex-direction: column;
+    align-items: stretch;
     gap: 2px;
     padding-left: 12px;
+    text-align: left;
 }
 
 .quick-access-empty {
@@ -454,12 +458,15 @@ body {
 
 .tree-item {
     display: flex;
+    width: 100%;
+    justify-content: flex-start;
     align-items: center;
     gap: 6px;
     padding: 6px 8px;
     border-radius: 6px;
     cursor: pointer;
     font-size: 12px;
+    text-align: left;
     user-select: none;
 }
 
@@ -482,6 +489,7 @@ body {
 .folder-row {
     display: flex;
     align-items: center;
+    justify-content: flex-start;
     gap: 5px;
     flex: 1;
     min-width: 0;
@@ -558,7 +566,10 @@ body {
 
 .folder-contents {
     display: flex;
+    width: 100%;
     flex-direction: column;
+    align-items: stretch;
+    text-align: left;
     gap: 2px;
 }
 
@@ -587,9 +598,11 @@ body {
 
 .file-name {
     flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    text-align: left;
 }
 
 .search-result {
