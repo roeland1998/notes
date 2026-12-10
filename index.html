@@ -26,11 +26,11 @@
 <body>
 
     <div class="mobile-backdrop" id="mobile-backdrop" aria-hidden="true"></div>
-    <button type="button" id="btn-focus" class="focus-btn" aria-label="Focusmodus starten"
-        aria-pressed="false" title="Focusmodus starten">▶</button>
+    <button type="button" id="btn-focus" class="focus-btn" aria-label="Focusmodus starten" aria-pressed="false"
+        title="Focusmodus starten">▶</button>
     <div id="app-dialog-backdrop" class="app-dialog-backdrop" hidden>
-        <form id="app-dialog" class="app-dialog" role="dialog" aria-modal="true"
-            aria-labelledby="app-dialog-title" aria-describedby="app-dialog-description">
+        <form id="app-dialog" class="app-dialog" role="dialog" aria-modal="true" aria-labelledby="app-dialog-title"
+            aria-describedby="app-dialog-description">
             <h2 id="app-dialog-title"></h2>
             <p id="app-dialog-description" hidden></p>
             <label id="app-dialog-label" for="app-dialog-input"></label>
@@ -57,6 +57,27 @@
         <button type="button" id="btn-expand-left" class="expand-btn-floating" title="Open mappen"
             aria-label="Open mappen">▶</button>
 
+        <div class="folder-navigation">
+            <nav class="folder-breadcrumbs" id="folder-breadcrumbs" aria-label="Kruimelspoor" hidden></nav>
+            <h3 class="folder-current-title" id="folder-current-title">Notities</h3>
+            <label class="folder-search">
+                <span class="visually-hidden">Zoek in notities en mappen</span>
+                <input type="search" id="file-search" placeholder="Zoek notities en mappen..." disabled>
+            </label>
+        </div>
+
+        <div class="folder-quick-access" id="sidebar-quick-access" hidden>
+            <details class="quick-access-section" id="favorites-section">
+                <summary><span>Favorieten</span><span class="quick-access-count" id="favorites-count">0</span></summary>
+                <div class="quick-access-list" id="favorites-list"></div>
+            </details>
+            <details class="quick-access-section" id="recent-section">
+                <summary><span>Recent geopend</span><span class="quick-access-count" id="recent-count">0</span>
+                </summary>
+                <div class="quick-access-list" id="recent-list"></div>
+            </details>
+        </div>
+
         <div class="folder-container" id="file-tree">
             <div class="empty-folder-state">
                 <p>Koppel een private GitHub-repository om je notities te openen.</p>
@@ -66,6 +87,7 @@
         <div id="file-context-menu" class="file-context-menu" role="menu" aria-label="Bestandsacties" hidden>
             <button type="button" id="context-new-file" role="menuitem">+ Nieuwe notitie</button>
             <button type="button" id="context-new-folder" role="menuitem">+ Nieuwe map</button>
+            <button type="button" id="context-toggle-favorite" role="menuitem" hidden></button>
             <button type="button" id="context-rename-item" role="menuitem" hidden>Naam wijzigen</button>
             <button type="button" id="context-folder-color" role="menuitem" hidden>Mapkleur aanpassen</button>
             <button type="button" id="context-delete-file" class="danger" role="menuitem" hidden>
@@ -75,8 +97,8 @@
                 <label for="context-folder-color-hex">Mapkleur (HEX)</label>
                 <div class="color-input-wrapper">
                     <input type="color" id="context-folder-color-picker" value="#874800">
-                    <input type="text" id="context-folder-color-hex" class="hex-input" value="#874800"
-                        maxlength="7" spellcheck="false">
+                    <input type="text" id="context-folder-color-hex" class="hex-input" value="#874800" maxlength="7"
+                        spellcheck="false">
                 </div>
                 <button type="button" id="context-folder-color-reset">Standaardkleur</button>
             </div>
@@ -86,7 +108,8 @@
             <button type="button" id="btn-new-file" class="secondary-btn" disabled>+ Nieuwe notitie</button>
             <button type="button" id="btn-new-folder" class="secondary-btn" disabled>+ Nieuwe map</button>
             <button type="button" id="btn-disconnect-github" class="secondary-btn" hidden>GitHub ontkoppelen</button>
-            <button type="button" id="btn-export-doc" class="secondary-btn" title="Maak een aparte Google Doc om te delen" disabled>
+            <button type="button" id="btn-export-doc" class="secondary-btn"
+                title="Maak een aparte Google Doc om te delen" disabled>
                 Maak Google Doc om te delen
             </button>
         </div>
@@ -104,8 +127,8 @@
                 aria-expanded="false">Opmaak</button>
         </nav>
         <div class="canvas-container">
-            <div id="editor" contenteditable="false"
-                data-placeholder="Koppel GitHub en open of maak een notitie..."></div>
+            <div id="editor" contenteditable="false" data-placeholder="Koppel GitHub en open of maak een notitie...">
+            </div>
         </div>
         <div class="status-bar">
             <span id="word-count">0 woorden</span>
@@ -173,13 +196,17 @@
                 <button type="button" data-block="H1" title="Kop 1 (⌘1)">H1</button>
                 <button type="button" data-block="H2" title="Kop 2 (⌘2)">H2</button>
                 <button type="button" id="btn-highlight" title="Markeer geselecteerde tekst (⌘M)">Markeer</button>
-                <button type="button" data-command="insertUnorderedList" title="Opsomming (⌥8, daarna spatie)">• Lijst</button>
+                <button type="button" data-command="insertUnorderedList"
+                    title="Opsomming (⌥8, daarna spatie)">Lijst</button>
                 <button type="button" id="btn-color" title="Geef geselecteerde tekst de accentkleur (⌘K)">Kleur</button>
                 <button type="button" id="btn-insert-link" title="Maak van geselecteerde tekst een link">Link</button>
                 <button type="button" id="btn-insert-table" title="Voeg een tabel in na de huidige regel">Tabel</button>
-                <button type="button" id="btn-insert-button" title="Voeg een klikbare knop in de notitie in">Knop</button>
+                <button type="button" id="btn-insert-button"
+                    title="Voeg een klikbare knop in de notitie in">Knop</button>
                 <button type="button" id="btn-insert-blockquote"
                     title="Voeg een tipblok toe. Enter verlaat het blok; Shift+Enter maakt een nieuwe regel.">Blokquote</button>
+                <button type="button" data-command="insertHorizontalRule"
+                    title="Voeg een horizontale scheidingslijn in">Lijn</button>
             </div>
         </div>
 

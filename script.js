@@ -19,7 +19,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   let githubTreePaths = new Map();
   let githubFolderPaths = new Set();
   let githubFileTree = [];
-  let folderContentSequence = 0;
+  let currentDirectoryPath = '';
+  let favoritesStorageKey = '';
+  let recentFilesStorageKey = '';
+  let favoriteItemPaths = new Set();
+  let recentFilePaths = [];
+  let favoritesExpanded = false;
+  let recentExpanded = false;
   let currentFile = null;
   let draggedTreeItem = null;
   let contextMenuTarget = null;
@@ -41,6 +47,22 @@ document.addEventListener('DOMContentLoaded', async () => {
   const wordCountDisplay = document.getElementById('word-count');
   const saveStatus = document.getElementById('save-status');
   const fileTree = document.getElementById('file-tree');
+  const folderBreadcrumbs = document.getElementById('folder-breadcrumbs');
+  const folderCurrentTitle = document.getElementById('folder-current-title');
+  const fileSearch = document.getElementById('file-search');
+  const sidebarQuickAccess = document.getElementById('sidebar-quick-access');
+  const favoritesSection = document.getElementById('favorites-section');
+  const favoritesCount = document.getElementById('favorites-count');
+  const favoritesList = document.getElementById('favorites-list');
+  const recentSection = document.getElementById('recent-section');
+  const recentCount = document.getElementById('recent-count');
+  const recentList = document.getElementById('recent-list');
+  favoritesSection.addEventListener('toggle', () => {
+    favoritesExpanded = favoritesSection.open;
+  });
+  recentSection.addEventListener('toggle', () => {
+    recentExpanded = recentSection.open;
+  });
   const btnConnectGithub = document.getElementById('btn-connect-github');
   const btnDisconnectGithub = document.getElementById('btn-disconnect-github');
   const btnNewFile = document.getElementById('btn-new-file');
@@ -49,6 +71,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const fileContextMenu = document.getElementById('file-context-menu');
   const contextNewFile = document.getElementById('context-new-file');
   const contextNewFolder = document.getElementById('context-new-folder');
+  const contextToggleFavorite = document.getElementById('context-toggle-favorite');
   const contextRenameItem = document.getElementById('context-rename-item');
   const contextDeleteFile = document.getElementById('context-delete-file');
   const contextFolderColor = document.getElementById('context-folder-color');
@@ -94,7 +117,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     btnNewFile.disabled = isBusy || !githubConfig;
     btnNewFolder.disabled = isBusy || !githubConfig;
     btnExportDoc.disabled = isBusy || !currentFile;
-    [contextNewFile, contextNewFolder, contextRenameItem, contextDeleteFile, contextFolderColor]
+    [contextNewFile, contextNewFolder, contextToggleFavorite, contextRenameItem, contextDeleteFile, contextFolderColor]
       .forEach(button => {
         button.disabled = isBusy;
       });
@@ -246,17 +269,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
   });
 
-  // Vouw de map en eventuele bovenliggende mappen open zodat een nieuw item zichtbaar is.
-  function expandTreePath(path) {
-    if (!path) return;
-    fileTree.querySelectorAll('.tree-folder').forEach(folder => {
-      if (!path.startsWith(folder.dataset.folderPath)) return;
-      folder.classList.remove('collapsed');
-      const toggle = folder.querySelector('.folder-toggle');
-      const name = folder.querySelector('.folder-name').textContent;
-      toggle?.setAttribute('aria-expanded', 'true');
-      toggle?.setAttribute('aria-label', `Vouw map ${name} dicht`);
-    });
+  function navigateToDirectory(path) {
+    currentDirectoryPath = path;
+    renderGithubFileTree();
   }
 
   // Een klik op deze knoppen toont het bijbehorende menu op mobiel.
@@ -404,6 +419,7 @@ h1 { font-size: 1.7em; line-height: 1.2; margin: 1.2em 0 0.3em; }
 h2 { font-size: 1.35em; line-height: 1.25; margin: 1em 0 0.25em; }
 h3 { font-size: 1.15em; line-height: 1.3; margin: 0.9em 0.2em; }
 p { margin: 0 0 0.25em; }
+hr { margin: 1.5em 0; border: 0; border-top: 1px solid ${noteTheme.text}; }
 ul, ol { margin: 0.6em 0 1em 1.4em; }
 li { margin-bottom: 0.25em; }
 blockquote.notion-callout { display: flex; width: fit-content; max-width: 100%; margin: 1.4em 0; padding: 16px 20px; border: 1px solid color-mix(in srgb, ${noteTheme.text} 15%, transparent); border-radius: 12px; background: var(--accent-color, ${noteTheme.accent}); color: var(--bg-color, ${noteTheme.bg}); }
@@ -634,6 +650,11 @@ img { max-width: 100%; height: auto; }
       }
     }
 
+    if (isDirectory && currentDirectoryPath.startsWith(oldPath)) {
+      currentDirectoryPath = `${newPrefix}${currentDirectoryPath.slice(oldPath.length)}`;
+    }
+
+    updateSidebarItemPaths(oldPath, isDirectory ? newPrefix : newPath, isDirectory);
     updateTreeOrderPaths(oldPath, isDirectory ? newPrefix : newPath, isDirectory);
     try {
       await refreshGithubFileTree();
@@ -695,6 +716,7 @@ img { max-width: 100%; height: auto; }
 
   async function moveGithubFile(fileItem, targetPath) {
     if (fileItem.parentPath === targetPath) return;
+    const previousPath = fileItem.path;
     const sourceItems = getGithubDirectoryItems(fileItem.parentPath);
     const destinationItems = getGithubDirectoryItems(targetPath);
     const sourceIndex = sourceItems.findIndex(item =>
@@ -732,6 +754,7 @@ img { max-width: 100%; height: auto; }
       currentFile.sha = newSha;
     }
 
+    updateSidebarItemPaths(previousPath, destination.path, false);
     const [movedFile] = sourceItems.splice(sourceIndex, 1);
     Object.assign(movedFile, {
       id: destination.path,
@@ -743,7 +766,6 @@ img { max-width: 100%; height: auto; }
     destinationItems.push(movedFile);
     sortGithubItems(destinationItems);
     renderGithubFileTree();
-    expandTreePath(targetPath);
     saveStatus.textContent = `Notitie verplaatst naar “${targetPath || 'de hoofdmap'}”.`;
   }
 
@@ -774,6 +796,7 @@ img { max-width: 100%; height: auto; }
       const sha = isCurrentFile ? currentFile.sha : fileItem.sha;
       await githubDeleteFile(fileItem.path, sha, `Notitie verwijderd: ${fileItem.path}`);
       items.splice(index, 1);
+      removeSidebarItemPath(fileItem.path);
 
       if (isCurrentFile) {
         openRequestSequence++;
@@ -930,6 +953,60 @@ img { max-width: 100%; height: auto; }
     }
   }
 
+  function readSidebarPathList(key, label) {
+    const stored = localStorage.getItem(key);
+    if (!stored) return [];
+    let paths;
+    try {
+      paths = JSON.parse(stored);
+    } catch {
+      throw new Error(`De opgeslagen lijst met ${label} is ongeldig.`);
+    }
+    if (!Array.isArray(paths) || paths.some(path => typeof path !== 'string')) {
+      throw new Error(`De opgeslagen lijst met ${label} is ongeldig.`);
+    }
+    return paths;
+  }
+
+  function loadSidebarMetadata(config, branch) {
+    const scope = `${config.owner}/${config.repo}:${branch}`;
+    favoritesStorageKey = `atelier_favorites:${scope}`;
+    recentFilesStorageKey = `atelier_recent_files:${scope}`;
+    favoriteItemPaths = new Set(readSidebarPathList(favoritesStorageKey, 'favorieten'));
+    recentFilePaths = [...new Set(readSidebarPathList(recentFilesStorageKey, 'recente notities'))]
+      .slice(0, 5);
+  }
+
+  function saveSidebarPathList(key, paths, label) {
+    if (!key) return;
+    try {
+      localStorage.setItem(key, JSON.stringify(paths));
+    } catch (error) {
+      console.error(`De lijst met ${label} kon niet worden opgeslagen:`, error);
+      saveStatus.textContent = `${label} niet opgeslagen: ${error.message}`;
+    }
+  }
+
+  function updateSidebarItemPaths(oldPath, newPath, isDirectory) {
+    const replacePath = path => {
+      if (isDirectory && path.startsWith(oldPath)) return `${newPath}${path.slice(oldPath.length)}`;
+      return !isDirectory && path === oldPath ? newPath : path;
+    };
+    favoriteItemPaths = new Set(Array.from(favoriteItemPaths, replacePath));
+    recentFilePaths = [...new Set(recentFilePaths.map(replacePath))].slice(0, 5);
+    saveSidebarPathList(favoritesStorageKey, Array.from(favoriteItemPaths), 'Favorieten');
+    saveSidebarPathList(recentFilesStorageKey, recentFilePaths, 'Recente notities');
+    renderQuickAccess();
+  }
+
+  function removeSidebarItemPath(path) {
+    favoriteItemPaths.delete(path);
+    recentFilePaths = recentFilePaths.filter(recentPath => recentPath !== path);
+    saveSidebarPathList(favoritesStorageKey, Array.from(favoriteItemPaths), 'Favorieten');
+    saveSidebarPathList(recentFilesStorageKey, recentFilePaths, 'Recente notities');
+    renderQuickAccess();
+  }
+
   function reorderGithubItem(draggedItem, targetItem, insertAfter) {
     if (!draggedItem || !targetItem || draggedItem.parentPath !== targetItem.parentPath
       || draggedItem.id === targetItem.id) return;
@@ -951,11 +1028,14 @@ img { max-width: 100%; height: auto; }
 
   function renderGithubFileTree() {
     renderFileTree(githubFileTree);
+    renderQuickAccess();
     if (currentFile) {
       const activeFile = fileTree.querySelector(`[data-file-id="${CSS.escape(currentFile.id)}"]`);
       activeFile?.classList.add('active');
     }
   }
+
+  fileSearch.addEventListener('input', () => renderGithubFileTree());
 
   async function refreshGithubFileTree() {
     githubFileTree = await collectGithubFiles();
@@ -965,7 +1045,9 @@ img { max-width: 100%; height: auto; }
   function setGithubConnectionUi(isConnected) {
     btnNewFile.disabled = !isConnected;
     btnNewFolder.disabled = !isConnected;
+    fileSearch.disabled = !isConnected;
     btnDisconnectGithub.hidden = !isConnected;
+    sidebarQuickAccess.hidden = !isConnected;
     btnConnectGithub.textContent = isConnected ? 'GitHub-instellingen' : 'Koppel GitHub';
     btnConnectGithub.title = isConnected
       ? `Verbonden met ${githubConfig.owner}/${githubConfig.repo}. Klik om de koppeling te wijzigen.`
@@ -974,6 +1056,8 @@ img { max-width: 100%; height: auto; }
 
   async function activateGithubConnection(config) {
     githubConfig = config;
+    currentDirectoryPath = '';
+    fileSearch.value = '';
     const repository = await githubRequest(
       `/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}`
     );
@@ -986,6 +1070,7 @@ img { max-width: 100%; height: auto; }
 
     githubBranch = repository.default_branch;
     loadTreeOrder(config, githubBranch);
+    loadSidebarMetadata(config, githubBranch);
     await refreshGithubFileTree();
     editor.innerHTML = '';
     editor.setAttribute('contenteditable', 'false');
@@ -1043,10 +1128,17 @@ img { max-width: 100%; height: auto; }
       if (previousConfig && previousBranch) {
         try {
           loadTreeOrder(previousConfig, previousBranch);
+          loadSidebarMetadata(previousConfig, previousBranch);
           await refreshGithubFileTree();
         } catch (refreshError) {
           console.error('De vorige GitHub-bestandslijst kon niet worden hersteld:', refreshError);
         }
+      } else {
+        favoritesStorageKey = '';
+        recentFilesStorageKey = '';
+        favoriteItemPaths = new Set();
+        recentFilePaths = [];
+        renderQuickAccess();
       }
       console.error('Kon geen verbinding maken met GitHub:', error);
       await showAppAlert({
@@ -1087,6 +1179,13 @@ img { max-width: 100%; height: auto; }
     githubFolderPaths.clear();
     treeOrderStorageKey = '';
     treeOrderByParent = new Map();
+    currentDirectoryPath = '';
+    githubFileTree = [];
+    fileSearch.value = '';
+    favoritesStorageKey = '';
+    recentFilesStorageKey = '';
+    favoriteItemPaths = new Set();
+    recentFilePaths = [];
     currentFile = null;
     editor.innerHTML = '';
     editor.setAttribute('contenteditable', 'false');
@@ -1109,6 +1208,10 @@ img { max-width: 100%; height: auto; }
   } catch (error) {
     githubConfig = null;
     githubBranch = null;
+    favoritesStorageKey = '';
+    recentFilesStorageKey = '';
+    favoriteItemPaths = new Set();
+    recentFilePaths = [];
     setGithubConnectionUi(false);
     saveStatus.textContent = `GitHub kon niet worden geladen: ${error.message}`;
     console.error('De opgeslagen GitHub-koppeling kon niet worden hersteld:', error);
@@ -1116,31 +1219,256 @@ img { max-width: 100%; height: auto; }
 
   // Vult de linkerzijbalk met de map- en bestandsnamen.
   function renderFileTree(items) {
-    const collapsedFolders = new Set(
-      Array.from(fileTree.querySelectorAll('.tree-folder.collapsed'), folder => folder.dataset.folderPath)
-    );
+    let directoryItems = items;
+    let resolvedPath = '';
+    for (const name of currentDirectoryPath.split('/').filter(Boolean)) {
+      const directory = directoryItems.find(item => item.kind === 'directory' && item.name === name);
+      if (!directory) break;
+      resolvedPath += `${directory.name}/`;
+      directoryItems = directory.children;
+    }
+    currentDirectoryPath = resolvedPath;
     fileTree.innerHTML = '';
-    if (!items.length) {
+    fileTree.dataset.parentPath = currentDirectoryPath;
+    const searchQuery = fileSearch.value.trim().toLowerCase();
+    renderFolderBreadcrumbs(searchQuery ? '' : currentDirectoryPath);
+    if (searchQuery) {
+      folderCurrentTitle.textContent = 'Zoekresultaten';
+      const results = searchGithubItems(searchQuery);
+      if (!results.length) {
+        const emptyState = document.createElement('div');
+        emptyState.className = 'empty-folder-state';
+        emptyState.textContent = 'Geen notities of mappen gevonden.';
+        fileTree.appendChild(emptyState);
+        return;
+      }
+      results.forEach(item => {
+        fileTree.appendChild(createShortcutEntry(item, 'tree-item search-result', true));
+      });
+      return;
+    }
+    if (!directoryItems.length) {
       const emptyState = document.createElement('div');
       emptyState.className = 'empty-folder-state';
       emptyState.textContent = githubConfig
-        ? 'Nog geen HTML-notities of mappen. Maak een nieuwe notitie of map.'
+        ? currentDirectoryPath
+          ? 'Deze map is nog leeg. Maak een notitie of map.'
+          : 'Nog geen HTML-notities of mappen. Maak een nieuwe notitie of map.'
         : 'Koppel een private GitHub-repository om je notities te openen.';
       fileTree.appendChild(emptyState);
       return;
     }
-    folderContentSequence = 0;
-    const treeFrag = buildTree(items, collapsedFolders);
+    const treeFrag = buildTree(directoryItems, currentDirectoryPath);
     fileTree.appendChild(treeFrag);
   }
 
-  // Geeft elke uitklapbare mapinhoud een eigen ID voor toegankelijkheidslabels.
+  function searchGithubItems(query) {
+    const matches = [];
+    const visit = items => {
+      for (const item of items) {
+        const searchableName = item.kind === 'file' ? item.name.replace(/\.html$/i, '') : item.name;
+        if (searchableName.toLowerCase().includes(query)) matches.push(item);
+        if (item.kind === 'directory') visit(item.children);
+      }
+    };
+    visit(githubFileTree);
+    return matches;
+  }
+
+  function findGithubItemByPath(path) {
+    const findIn = items => {
+      for (const item of items) {
+        if (item.path === path) return item;
+        if (item.kind === 'directory') {
+          const nestedItem = findIn(item.children);
+          if (nestedItem) return nestedItem;
+        }
+      }
+      return null;
+    };
+    return findIn(githubFileTree);
+  }
+
+  function formatItemParentPath(path) {
+    return path ? path.split('/').filter(Boolean).join(' › ') : 'Notities';
+  }
+
+  function createFavoriteToggle(item) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'favorite-toggle';
+    const isFavorite = favoriteItemPaths.has(item.path);
+    button.classList.toggle('is-favorite', isFavorite);
+    button.textContent = isFavorite ? '★' : '☆';
+    button.title = isFavorite ? 'Verwijder uit favorieten' : 'Voeg toe aan favorieten';
+    button.setAttribute('aria-label', `${button.title}: ${item.name}`);
+    button.setAttribute('aria-pressed', String(isFavorite));
+    button.addEventListener('click', event => {
+      event.stopPropagation();
+      toggleFavorite(item);
+    });
+    return button;
+  }
+
+  function createShortcutEntry(item, className = 'shortcut-item', showPath = false) {
+    const entry = document.createElement('div');
+    entry.className = className;
+    entry.title = item.name;
+    if (item.kind === 'directory') {
+      entry.classList.add('tree-folder');
+      entry.dataset.folderPath = item.path;
+      entry.directoryItem = item;
+    } else {
+      entry.dataset.fileId = item.id;
+      entry.fileItem = item;
+    }
+
+    const openButton = document.createElement('button');
+    openButton.type = 'button';
+    openButton.className = 'shortcut-open';
+    openButton.setAttribute('aria-label', item.kind === 'directory'
+      ? `Open map ${item.name}` : `Open notitie ${item.name.replace(/\.html$/i, '')}`);
+    const icon = createTreeIcon(item.kind === 'directory' ? 'folder' : 'document');
+    icon.classList.add(item.kind === 'directory' ? 'folder-icon' : 'document-icon');
+    const labels = document.createElement('span');
+    labels.className = className.includes('search-result')
+      ? 'search-result-labels' : 'shortcut-item-labels';
+    const name = document.createElement('span');
+    name.className = className.includes('search-result') ? 'search-result-name' : 'shortcut-name';
+    name.textContent = item.kind === 'file' ? item.name.replace(/\.html$/i, '') : item.name;
+    labels.appendChild(name);
+    if (showPath) {
+      const path = document.createElement('span');
+      path.className = className.includes('search-result') ? 'search-result-path' : 'shortcut-path';
+      path.textContent = formatItemParentPath(item.parentPath);
+      labels.appendChild(path);
+    }
+    openButton.append(icon, labels);
+    openButton.addEventListener('click', () => {
+      if (item.kind === 'directory') {
+        fileSearch.value = '';
+        navigateToDirectory(item.path);
+        if (mobileQuery.matches) closeMobileSidebars();
+        return;
+      }
+      openGithubNote(item.path).catch(error => {
+        console.error('De notitie kon niet worden geopend:', error);
+        showAppAlert({
+          title: 'Notitie niet geopend',
+          description: error.message
+        });
+      });
+    });
+    entry.append(openButton, createFavoriteToggle(item));
+    return entry;
+  }
+
+  function renderShortcutList(container, items, emptyMessage) {
+    container.replaceChildren();
+    if (!items.length) {
+      const empty = document.createElement('p');
+      empty.className = 'quick-access-empty';
+      empty.textContent = emptyMessage;
+      container.appendChild(empty);
+      return;
+    }
+    items.forEach(item => container.appendChild(createShortcutEntry(item, 'shortcut-item', true)));
+  }
+
+  function renderQuickAccess() {
+    sidebarQuickAccess.hidden = !githubConfig;
+    if (!githubConfig) return;
+
+    const favorites = Array.from(favoriteItemPaths, findGithubItemByPath).filter(Boolean);
+    const recentFiles = recentFilePaths
+      .map(findGithubItemByPath)
+      .filter(item => item?.kind === 'file');
+    favoritesCount.textContent = String(favorites.length);
+    recentCount.textContent = String(recentFiles.length);
+    favoritesSection.open = favoritesExpanded;
+    recentSection.open = recentExpanded;
+    renderShortcutList(favoritesList, favorites, 'Nog geen favorieten. Klik op een ster bij een map of notitie.');
+    renderShortcutList(recentList, recentFiles, 'Recent geopende notities verschijnen hier.');
+  }
+
+  function toggleFavorite(item) {
+    if (favoriteItemPaths.has(item.path)) favoriteItemPaths.delete(item.path);
+    else favoriteItemPaths.add(item.path);
+    saveSidebarPathList(favoritesStorageKey, Array.from(favoriteItemPaths), 'Favorieten');
+    renderGithubFileTree();
+  }
+
+  function recordRecentFile(path) {
+    recentFilePaths = [path, ...recentFilePaths.filter(recentPath => recentPath !== path)].slice(0, 5);
+    saveSidebarPathList(recentFilesStorageKey, recentFilePaths, 'Recente notities');
+    renderQuickAccess();
+  }
+
+  async function openGithubNote(path) {
+    const item = findGithubItemByPath(path);
+    if (!item || item.kind !== 'file') {
+      throw new Error('Deze notitie staat niet meer in de bestandenlijst.');
+    }
+    fileSearch.value = '';
+    currentDirectoryPath = item.parentPath;
+    renderGithubFileTree();
+    const fileElement = fileTree.querySelector(`[data-file-id="${CSS.escape(item.id)}"]`);
+    if (!fileElement) throw new Error('De notitie kon niet in de huidige map worden gevonden.');
+    await openFile(item, fileElement);
+    if (mobileQuery.matches) closeMobileSidebars();
+  }
+
+  function renderFolderBreadcrumbs(path) {
+    const parts = path.split('/').filter(Boolean);
+    const fragment = document.createDocumentFragment();
+    const appendSeparator = () => {
+      const separator = document.createElement('span');
+      separator.className = 'folder-breadcrumb-separator';
+      separator.textContent = '/';
+      separator.setAttribute('aria-hidden', 'true');
+      fragment.appendChild(separator);
+    };
+    if (parts.length) {
+      const rootButton = document.createElement('button');
+      rootButton.type = 'button';
+      rootButton.className = 'folder-breadcrumb';
+      rootButton.textContent = 'Notities';
+      rootButton.addEventListener('click', () => navigateToDirectory(''));
+      fragment.appendChild(rootButton);
+    }
+
+    let ancestorPath = '';
+    parts.forEach((name, index) => {
+      ancestorPath += `${name}/`;
+      appendSeparator();
+      if (index === parts.length - 1) {
+        const current = document.createElement('span');
+        current.className = 'folder-breadcrumb-current';
+        current.setAttribute('aria-current', 'page');
+        current.textContent = name;
+        fragment.appendChild(current);
+      } else {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'folder-breadcrumb';
+        button.textContent = name;
+        const destination = ancestorPath;
+        button.addEventListener('click', () => navigateToDirectory(destination));
+        fragment.appendChild(button);
+      }
+    });
+
+    folderBreadcrumbs.replaceChildren(fragment);
+    folderBreadcrumbs.scrollLeft = folderBreadcrumbs.scrollWidth;
+    folderCurrentTitle.textContent = parts.at(-1) || 'Notities';
+    folderBreadcrumbs.hidden = !parts.length;
+  }
+
   // Heroicons-paden (MIT, Tailwind Labs); inline zodat Atelier geen extra iconbibliotheek laadt.
   function createTreeIcon(type) {
     const paths = {
       folder: 'M2.25 12.75V12A2.25 2.25 0 0 1 4.5 9.75h15A2.25 2.25 0 0 1 21.75 12v.75m-8.69-6.44-2.12-2.12a1.5 1.5 0 0 0-1.061-.44H4.5A2.25 2.25 0 0 0 2.25 6v12a2.25 2.25 0 0 0 2.25 2.25h15A2.25 2.25 0 0 0 21.75 18V9a2.25 2.25 0 0 0-2.25-2.25h-5.379a1.5 1.5 0 0 1-1.06-.44Z',
-      document: 'M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z',
-      chevron: 'm19.5 8.25-7.5 7.5-7.5-7.5'
+      document: 'M19.5 14.25v-2.625a3.375 3.375 0 0 0-3.375-3.375h-1.5A1.125 1.125 0 0 1 13.5 7.125v-1.5a3.375 3.375 0 0 0-3.375-3.375H8.25m0 12.75h7.5m-7.5 3H12M10.5 2.25H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 0 0-9-9Z'
     };
     const namespace = 'http://www.w3.org/2000/svg';
     const icon = document.createElementNS(namespace, 'svg');
@@ -1158,8 +1486,8 @@ img { max-width: 100%; height: auto; }
     return icon;
   }
 
-  // Maakt klikbare elementen voor mappen en notities, ook voor geneste submappen.
-  function buildTree(items, collapsedFolders = new Set(), parentPath = '') {
+  // Maakt klikbare elementen voor de huidige map, met slepen voor verplaatsen en sorteren.
+  function buildTree(items, parentPath = '') {
     const container = document.createElement('div');
     container.className = 'folder-contents';
     container.dataset.parentPath = parentPath;
@@ -1174,59 +1502,23 @@ img { max-width: 100%; height: auto; }
           folderDiv.classList.add('has-folder-color');
           folderDiv.style.setProperty('--folder-color', item.color);
         }
-        const isCollapsed = collapsedFolders.has(item.path);
-        folderDiv.classList.toggle('collapsed', isCollapsed);
 
-        const folderRow = document.createElement('div');
+        const folderRow = document.createElement('button');
+        folderRow.type = 'button';
         folderRow.className = 'folder-row';
-
-        const folderToggle = document.createElement('button');
-        folderToggle.type = 'button';
-        folderToggle.className = 'folder-toggle';
-        folderToggle.setAttribute('aria-expanded', String(!isCollapsed));
-        folderToggle.setAttribute('aria-label', `${isCollapsed ? 'Open' : 'Vouw'} map ${item.name}`);
-        const folderContentsId = `folder-contents-${++folderContentSequence}`;
-        folderToggle.setAttribute('aria-controls', folderContentsId);
-        folderToggle.appendChild(createTreeIcon('chevron'));
+        folderRow.setAttribute('aria-label', `Open map ${item.name}`);
 
         const folderIcon = createTreeIcon('folder');
         folderIcon.classList.add('folder-icon');
         const folderName = document.createElement('span');
         folderName.className = 'folder-name';
         folderName.textContent = item.name;
-        const addFolderButton = document.createElement('button');
-        addFolderButton.type = 'button';
-        addFolderButton.className = 'folder-add-button';
-        addFolderButton.textContent = '+';
-        addFolderButton.title = `Maak een map in ${item.name}`;
-        addFolderButton.setAttribute('aria-label', `Maak een map in ${item.name}`);
-        folderRow.append(folderToggle, folderIcon, folderName, addFolderButton);
-
-        const subContainer = buildTree(item.children || [], collapsedFolders, item.path);
-        subContainer.id = folderContentsId;
-        folderDiv.append(folderRow, subContainer);
-
-        const toggleFolder = () => {
-          const expanded = folderDiv.classList.toggle('collapsed') === false;
-          folderToggle.setAttribute('aria-expanded', String(expanded));
-          folderToggle.setAttribute('aria-label', `${expanded ? 'Vouw' : 'Open'} map ${item.name}`);
-        };
-        folderRow.addEventListener('click', toggleFolder);
-        folderToggle.addEventListener('click', event => {
-          event.stopPropagation();
-          toggleFolder();
-        });
-        addFolderButton.addEventListener('click', event => {
-          event.stopPropagation();
-          createFolderInPath(item.path);
-        });
+        folderRow.append(folderIcon, folderName);
+        folderDiv.append(folderRow, createFavoriteToggle(item));
+        folderRow.addEventListener('click', () => navigateToDirectory(item.path));
 
         folderRow.draggable = true;
         folderRow.addEventListener('dragstart', event => {
-          if (event.target.closest('button')) {
-            event.preventDefault();
-            return;
-          }
           draggedTreeItem = item;
           folderDiv.classList.add('dragging');
           event.dataTransfer.effectAllowed = 'move';
@@ -1295,8 +1587,12 @@ img { max-width: 100%; height: auto; }
         const fileName = document.createElement('span');
         fileName.className = 'file-name';
         fileName.textContent = item.name.replace(/\.html$/i, '');
-        fileDiv.append(fileIcon, fileName);
+        fileDiv.append(fileIcon, fileName, createFavoriteToggle(item));
         fileDiv.addEventListener('dragstart', event => {
+          if (event.target instanceof Element && event.target.closest('button')) {
+            event.preventDefault();
+            return;
+          }
           draggedTreeItem = item;
           fileDiv.classList.add('dragging');
           event.dataTransfer.effectAllowed = 'move';
@@ -1428,6 +1724,7 @@ img { max-width: 100%; height: auto; }
       saveStatus.textContent = '';
       updateWordCount();
       updateFontSizeDisplay();
+      recordRecentFile(currentFile.path);
     } catch (err) {
       if (requestSequence !== openRequestSequence) return;
       console.error('Fout bij openen van bestand:', err);
@@ -1465,8 +1762,8 @@ img { max-width: 100%; height: auto; }
       const sha = await githubWriteFile(created.path,
         makeHtmlDocument(created.name, '<p><br></p>', getCurrentTheme()),
         `Notitie aangemaakt: ${created.path}`);
+      currentDirectoryPath = parentPath;
       await refreshGithubFileTree();
-      expandTreePath(parentPath);
       const fileItem = {
         id: created.path,
         path: created.path,
@@ -1512,8 +1809,8 @@ img { max-width: 100%; height: auto; }
         children: []
       });
       sortGithubItems(items);
+      currentDirectoryPath = parentPath;
       renderGithubFileTree();
-      expandTreePath(parentPath);
       saveStatus.textContent = `Map “${created.name}” aangemaakt in “${parentPath || 'de hoofdmap'}”.`;
     } catch (error) {
       console.error('Kon de GitHub-map niet aanmaken:', error);
@@ -1524,9 +1821,9 @@ img { max-width: 100%; height: auto; }
     }
   }
 
-  // De vaste knoppen maken nieuwe items in de hoofdmap.
-  btnNewFile.addEventListener('click', () => createGithubNote());
-  btnNewFolder.addEventListener('click', () => createFolderInPath());
+  // De vaste knoppen maken nieuwe items in de huidige map.
+  btnNewFile.addEventListener('click', () => createGithubNote(currentDirectoryPath));
+  btnNewFolder.addEventListener('click', () => createFolderInPath(currentDirectoryPath));
 
   // Sluit het menu zodra er buiten wordt geklikt of Escape wordt ingedrukt.
   function closeFileContextMenu() {
@@ -1557,10 +1854,16 @@ img { max-width: 100%; height: auto; }
       const item = folderElement.directoryItem;
       contextMenuTarget = { path: item.path, folderItem: item, fileItem: null };
     } else {
-      contextMenuTarget = { path: '', folderItem: null, fileItem: null };
+      contextMenuTarget = { path: fileTree.dataset.parentPath || '', folderItem: null, fileItem: null };
     }
 
     contextFolderColor.hidden = !contextMenuTarget.folderItem;
+    const contextItem = contextMenuTarget.fileItem || contextMenuTarget.folderItem;
+    contextToggleFavorite.hidden = !contextItem;
+    if (contextItem) {
+      contextToggleFavorite.textContent = favoriteItemPaths.has(contextItem.path)
+        ? 'Verwijder uit favorieten' : 'Voeg toe aan favorieten';
+    }
     contextRenameItem.hidden = !contextMenuTarget.folderItem && !contextMenuTarget.fileItem;
     contextRenameItem.textContent = contextMenuTarget.fileItem
       ? 'Notitie hernoemen' : 'Map hernoemen';
@@ -1583,6 +1886,11 @@ img { max-width: 100%; height: auto; }
     const target = contextMenuTarget;
     closeFileContextMenu();
     if (target) createFolderInPath(target.path);
+  });
+  contextToggleFavorite.addEventListener('click', () => {
+    const item = contextMenuTarget?.fileItem || contextMenuTarget?.folderItem;
+    closeFileContextMenu();
+    if (item) toggleFavorite(item);
   });
   contextRenameItem.addEventListener('click', async () => {
     const target = contextMenuTarget;
@@ -1967,9 +2275,44 @@ img { max-width: 100%; height: auto; }
   // Voert bijvoorbeeld vet, cursief of een opsomming uit.
   function runEditorCommand(command) {
     editor.focus();
+    if (command === 'insertHorizontalRule') {
+      try {
+        insertHorizontalRule();
+      } catch (error) {
+        console.error('De horizontale lijn kon niet worden ingevoegd:', error);
+        showAppAlert({
+          title: 'Lijn niet ingevoegd',
+          description: error.message
+        });
+        return;
+      }
+      saveCurrentFile();
+      return;
+    }
     document.execCommand(command, false, null);
     if (command === 'insertUnorderedList') normalizeListMarkup(editor);
     saveCurrentFile();
+  }
+
+  function insertHorizontalRule() {
+    const existingRules = new Set(editor.querySelectorAll('hr'));
+    if (!document.execCommand('insertHorizontalRule', false, null)) {
+      throw new Error('Deze browser kan geen horizontale lijn invoegen.');
+    }
+    const insertedRule = Array.from(editor.querySelectorAll('hr'))
+      .find(rule => !existingRules.has(rule));
+    if (!insertedRule) throw new Error('De nieuwe horizontale lijn kon niet worden gevonden.');
+
+    insertedRule.removeAttribute('id');
+    const paragraph = document.createElement('p');
+    paragraph.appendChild(document.createElement('br'));
+    insertedRule.after(paragraph);
+    const range = document.createRange();
+    range.setStart(paragraph, 0);
+    range.collapse(true);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
   }
 
   // Knoppen met data-block veranderen een regel in bijvoorbeeld H1 of H2.
